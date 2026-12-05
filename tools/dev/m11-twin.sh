@@ -5,8 +5,8 @@
 #   tools/dev/m11-twin.sh list
 #
 # The GL4ES device ("twin") is the same uc2.bin with -gl4es (render device UC2GL4ESDrv.UC2GL4ESRenderDevice: an
-# OpenGL ES 3.0 context behind gl4es' ES 3 back end, the code path the browser runs on WebGL 2. The OpenGL ES 2 /
-# WebGL 1 path, kept for browsers without WebGL 2, is check es2). Reference is always the desktop binding of the same
+# OpenGL ES 3.0 context behind gl4es' ES 3 back end, the code path the browser runs on WebGL 2. The OpenGL ES 2
+# path, kept for OpenGL ES 2 devices, is check es2). Reference is always the desktop binding of the same
 # binary, run in the same call from the same pinned views. Two run trees are rebuilt from build-native:
 # <repo>/../run/m11 (desktop) and run/m11t (twin); logs and pictures go to logs/m11 and logs/m11t. Every run
 # is inside <repo>/../bin/capped (2G) through tools/dev/run-uc2-shot.sh; nothing is left running.
@@ -24,12 +24,11 @@
 #   m6         the pixel-shader pictures (pixel shaders on / off) on both
 #   fallbacks  the twin with each capability masked (test key MaskCaps, -ini:System:[UC2GLDrv.UC2GLRenderDevice]:
 #              MaskCaps=<cap>): s3tc (engine decodes DXT), fragdepth (depth test in the distortion passes'
-#              shaders), uintindex (32-bit indices stored as 16-bit); fragdepth and uintindex are WebGL 1 cases (core
-#              in WebGL 2), masked on the ES 3 twin.
-#              depthtexture: a WebGL 1 context without WEBGL_depth_texture (core in WebGL 2), whose fallback is
-#              not implemented: run on the OpenGL ES 2 path and reported as an INFO line (what happens instead);
-#              only a browser without WebGL 2 can be in that case
-#   es2        the OpenGL ES 2 / WebGL 1 path (GLESVersion=2 on an ES 2.0 context): boot and the self-test
+#              shaders), uintindex (32-bit indices stored as 16-bit); fragdepth and uintindex are OpenGL ES 2 cases
+#              (core in OpenGL ES 3), masked on the ES 3 twin.
+#              depthtexture: an OpenGL ES 2 context without OES_depth_texture (core in OpenGL ES 3), whose fallback
+#              is not implemented: run on the OpenGL ES 2 path and reported as an INFO line (what happens instead)
+#   es2        the OpenGL ES 2 path (GLESVersion=2 on an ES 2.0 context): boot and the self-test
 #   movies     tools/dev/m9-movies.py scenarios logos, logos-skip, menu-movie on the twin
 #
 # M11_SERIAL=1 runs the two bindings one after the other instead of side by side (one game run at a time).
@@ -237,20 +236,20 @@ check_fallbacks() {
       fails=$((fails+1)); echo "FAIL m11-fallback-$sw: picture '$st' selftest '${s:-none}' GL errors '${e:-?}' critical $(crit "$L/fb-$sw.out")" | tee -a "$summary"
     fi
   done
-  # The mask whose fallback is not implemented, on the WebGL 1 path (an OpenGL ES 2.0 context, GLESVersion=2): the
-  # only place where it can happen (depth textures are core in WebGL 2). Run, so that what happens is on record;
-  # an INFO line, not a failure.
+  # The mask whose fallback is not implemented, on the OpenGL ES 2 path (an OpenGL ES 2.0 context, GLESVersion=2):
+  # the only place where it can happen (depth textures are core in OpenGL ES 3). Run, so that what happens is on
+  # record; an INFO line, not a failure.
   for sw in glnodepthtexture; do
     MESA_GLES_VERSION_OVERRIDE=2.0 UC2_RES=1280x720 UC2_PRECMD="$PIN" "$shot" $T fb-$sw 110 34 DM-Deadbolt -gl4es $ES2 -ini:System:[UC2GLDrv.UC2GLRenderDevice]:CheckGLErrors=True -ini:System:[UC2GL4ESDrv.UC2GL4ESRenderDevice]:CheckGLErrors=True -ini:System:[UC2GLDrv.UC2GLRenderDevice]:MaskCaps=${sw#glno} -ini:System:[UC2GLDrv.UC2GLRenderDevice]:ShotTimes=44 -ini:System:[UC2GLDrv.UC2GLRenderDevice]:Exec=50:POSTSELFTEST@100:exit > "$LT/fb-$sw.report" 2>&1
     st=$("$imgdiff" "$LT/fb-ref-0.png" "$LT/fb-$sw-0.png" --box 760,0,1280,720 --diff "$LT/fb-$sw-diff.png" 2>&1)
     s=$(grep -a -o "selftest summary: [0-9]* passed, [0-9]* failed" "$LT/fb-$sw.out"); e=$(glerr "$LT/fb-$sw.out")
-    echo "INFO m11-fallback-$sw: WebGL 1 without WEBGL_depth_texture only (core in WebGL 2); FALLBACK NOT IMPLEMENTED. With the capability masked on the OpenGL ES 2 path: critical $(crit "$LT/fb-$sw.out"), GL errors ${e:-?}, ${s:-no selftest summary}, static part vs the ES 3 twin with the capability: $st; $(grep -a -o 'UC2GLDrv: no [a-zA-Z_ ]* on this context: [^(]*' "$LT/fb-$sw.out" | head -2 | tr '\n' ' ')" | tee -a "$summary"
+    echo "INFO m11-fallback-$sw: OpenGL ES 2 without OES_depth_texture only (core in OpenGL ES 3); FALLBACK NOT IMPLEMENTED. With the capability masked on the OpenGL ES 2 path: critical $(crit "$LT/fb-$sw.out"), GL errors ${e:-?}, ${s:-no selftest summary}, static part vs the ES 3 twin with the capability: $st; $(grep -a -o 'UC2GLDrv: no [a-zA-Z_ ]* on this context: [^(]*' "$LT/fb-$sw.out" | head -2 | tr '\n' ' ')" | tee -a "$summary"
   done
-  [ $fails = 0 ] && result PASS fallbacks "3 masks with a working fallback (S3TC, gl_FragDepth, 32-bit indices); depth textures: WebGL 1 only, INFO line above" || result FAIL fallbacks "$fails of 3 masks failed (lines above)"
+  [ $fails = 0 ] && result PASS fallbacks "3 masks with a working fallback (S3TC, gl_FragDepth, 32-bit indices); depth textures: OpenGL ES 2 only, INFO line above" || result FAIL fallbacks "$fails of 3 masks failed (lines above)"
 }
 
 check_es2() {
-  # The OpenGL ES 2 / WebGL 1 path, kept for browsers without WebGL 2 (UC2GL4ESDrv falls back to it): an ES 2.0
+  # The OpenGL ES 2 path, kept for OpenGL ES 2 devices (UC2GL4ESDrv falls back to it natively): an ES 2.0
   # context, GLESVersion=2 (gl4es' ES 2 back end, GLSL ES 1.00, no MSAA). Boot and the self-test, as on ES 3.
   MESA_GLES_VERSION_OVERRIDE=2.0 UC2_RES=1280x720 UC2_PRECMD="$PIN" "$shot" $T es2-selftest 220 34 DM-Deadbolt -gl4es $ES2 -ini:System:[UC2GLDrv.UC2GLRenderDevice]:CheckGLErrors=True -ini:System:[UC2GL4ESDrv.UC2GL4ESRenderDevice]:CheckGLErrors=True -ini:System:[UC2GLDrv.UC2GLRenderDevice]:Exec=44:POSTSELFTEST@170:exit > "$LT/es2-selftest.report" 2>&1
   local o=$LT/es2-selftest.out cls s e

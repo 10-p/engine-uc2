@@ -495,7 +495,7 @@ UBOOL FOpenGLTexture::Cache(FBaseTexture* SourceTexture)
 				{
 					// Without RT_CREATE_DEPTH, D3DDrv borrows the back buffer's depth surface
 					// (a texture: UUC2GLRenderDevice::CreateMainFramebuffer).
-					// OpenGL ES 2 and WebGL 1 want every attachment of a framebuffer to
+					// OpenGL ES 2 and WebGL want every attachment of a framebuffer to
 					// have the same size (WebGL: FRAMEBUFFER_INCOMPLETE_DIMENSIONS for the 16x16
 					// luminance target with the 640x480 depth), where D3D and desktop GL use the
 					// corner of a larger depth buffer. A smaller target gets no depth buffer
@@ -893,7 +893,7 @@ FOpenGLIndexBuffer::~FOpenGLIndexBuffer()
 }
 
 //
-// A context without 32-bit indices (WebGL 1 without OES_element_index_uint; MaskCaps=uintindex
+// A context without 32-bit indices (OpenGL ES 2 without OES_element_index_uint; MaskCaps=uintindex
 // masks them anywhere). 32-bit index data is narrowed to 16 bits in place (the WORDs land at or
 // below the DWORDs they come from, so a forward loop is safe). Exact when no index is above
 // 65535, which holds for every index buffer this engine makes (it makes no 32-bit ones: only

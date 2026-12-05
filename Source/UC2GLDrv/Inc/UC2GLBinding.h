@@ -55,7 +55,7 @@
 	#define APIENTRY
 #endif
 
-// OpenGL ES 2 / WebGL 1 names the desktop headers may not have.
+// OpenGL ES 2 names the desktop headers may not have.
 #ifndef GL_DEPTH_STENCIL_OES
 	#define GL_DEPTH_STENCIL_OES			0x84F9
 #endif

@@ -465,9 +465,7 @@ void UUC2GLRenderDevice::FindProcs()
 }
 
 //
-// The hardware's own extension list. WebGL names its extensions without the GL_ prefix and
-// with its own vendor part (WEBGL_depth_texture for OES_depth_texture): callers ask for each
-// spelling they accept.
+// The hardware's own extension list.
 //
 UBOOL UUC2GLRenderDevice::FindRawExt( const char* Name )
 {
@@ -874,8 +872,8 @@ UBOOL UUC2GLRenderDevice::SetRes( UViewport* Viewport, INT NewX, INT NewY, UBOOL
 		if( !SUPPORTS_GL_EXT_texture_compression_s3tc )
 			debugf( NAME_Init, TEXT("UC2GLDrv: no S3TC; DXT textures are decompressed on upload") );
 		// Multisampling where the main framebuffer can be multisampled: desktop GL and
-		// OpenGL ES 3 / WebGL 2. OpenGL ES 2 / WebGL 1 have no multisampled framebuffer objects (the
-		// context's own antialias attribute only reaches the default framebuffer, which receives
+		// OpenGL ES 3 / WebGL 2. OpenGL ES 2 has no multisampled framebuffer objects (the
+		// context's own multisampling only reaches the default framebuffer, which receives
 		// nothing but the present quad): no anti-aliasing there.
 		UBOOL CanMultisample = SUPPORTS_MSAA && (!IsGLES || GLESMajor >= 3);
 		debugf( NAME_Init, TEXT("UC2GLDrv: anti-aliasing: %s"),
@@ -988,7 +986,7 @@ UBOOL UUC2GLRenderDevice::CreateMainFramebuffer( INT Width, INT Height )
 
 	// Depth and stencil live in a texture, not a renderbuffer, so the depth can be read
 	// by a shader (UUC2GLRenderDevice::UpdateSampledTexture, depth of field). GL 3.0 /
-	// EXT_packed_depth_stencil + ARB_depth_texture; on WebGL this needs WEBGL_depth_texture
+	// EXT_packed_depth_stencil + ARB_depth_texture; on OpenGL ES 2 OES_depth_texture
 	// (without it the depth colour has to come from a pass that writes depth as colour).
 	// Where the context has no depth textures (CapDepthTexture) it is a renderbuffer,
 	// and the two readers of depth take their fallbacks (UC2GLPostProcess.cpp).
@@ -1151,16 +1149,9 @@ void UUC2GLRenderDevice::DestroyMainFramebuffer()
 	Desktop GL: a GL_DEPTH24_STENCIL8 texture or renderbuffer on the depth and the stencil
 	attachment points.
 
-	OpenGL ES 2 behind gl4es: done with the raw library, around gl4es, because gl4es decides from
-	the OpenGL ES extension names (OES_depth_texture, OES_packed_depth_stencil, OES_depth24)
-	which WebGL 1 does not have under those names, and then gives a depth attachment a 16-bit
-	renderbuffer plus a separate stencil renderbuffer, a combination WebGL 1 rejects. What
-	WebGL 1 has: the DEPTH_STENCIL renderbuffer format in core, and with WEBGL_depth_texture a
-	DEPTH_STENCIL / UNSIGNED_INT_24_8 texture; either goes on the one DEPTH_STENCIL_ATTACHMENT
-	point. OpenGL ES 2 proper (the native GL4ES device) has the same storage through
-	OES_packed_depth_stencil (+ OES_depth_texture) but no combined attachment point: the image
-	goes on both points. That attachment call is the one place where native ES 2 and the browser
-	run different lines.
+	OpenGL ES 2 behind gl4es (the native GL4ES device): done with the raw library, around gl4es,
+	through OES_packed_depth_stencil (+ OES_depth_texture); OpenGL ES 2 has no combined
+	attachment point, so the image goes on both the depth and the stencil point.
 
 	gl4es caches texture and renderbuffer bindings, so the raw calls put back what was bound.
 	The texture name is gl4es' (it tracks names, and the texture is later bound for sampling
@@ -1172,7 +1163,7 @@ GLuint UUC2GLRenderDevice::CreateDepthStencilTexture( INT Width, INT Height )
 	GLuint Texture = 0;
 	glGenTextures( 1, &Texture );
 	// OpenGL ES 3 / WebGL 2 through GL4ES (our fork gives the texture a sized format) as on
-	// desktop GL; only OpenGL ES 2 / WebGL 1 go around it (below).
+	// desktop GL; only OpenGL ES 2 goes around it (below).
 	if( DepthStencilThroughBinding() )
 	{
 		glBindTexture( GL_TEXTURE_2D, Texture );
@@ -1226,11 +1217,7 @@ GLuint UUC2GLRenderDevice::CreateDepthStencilRenderbuffer( INT Width, INT Height
 	}
 	Raw_glGenRenderbuffers( 1, &Renderbuffer );
 	Raw_glBindRenderbuffer( GL_RENDERBUFFER, Renderbuffer );
-#ifdef __EMSCRIPTEN__
-	Raw_glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH_STENCIL_OES, Width, Height );		// WebGL 1: DEPTH_STENCIL, core
-#else
 	Raw_glRenderbufferStorage( GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, Width, Height );	// OES_packed_depth_stencil
-#endif
 	Raw_glBindRenderbuffer( GL_RENDERBUFFER, 0 );
 	return Renderbuffer;
 }
@@ -1302,12 +1289,8 @@ void UUC2GLRenderDevice::AttachDepthStencilTexture( GLuint Framebuffer, GLuint T
 		return;
 	}
 	GLint Bound = RawBindFramebuffer( Framebuffer );
-#ifdef __EMSCRIPTEN__
-	Raw_glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_TEXTURE_2D, Texture, 0 );
-#else
 	Raw_glFramebufferTexture2D( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, Texture, 0 );
 	Raw_glFramebufferTexture2D( GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_TEXTURE_2D, Texture, 0 );
-#endif
 	if( (GLuint)Bound != Framebuffer )
 		Raw_glBindFramebuffer( GL_FRAMEBUFFER, Bound );
 }
@@ -1326,12 +1309,8 @@ void UUC2GLRenderDevice::AttachDepthStencilRenderbuffer( GLuint Framebuffer, GLu
 		return;
 	}
 	GLint Bound = RawBindFramebuffer( Framebuffer );
-#ifdef __EMSCRIPTEN__
-	Raw_glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_STENCIL_ATTACHMENT, GL_RENDERBUFFER, Renderbuffer );
-#else
 	Raw_glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, Renderbuffer );
 	Raw_glFramebufferRenderbuffer( GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, Renderbuffer );
-#endif
 	if( (GLuint)Bound != Framebuffer )
 		Raw_glBindFramebuffer( GL_FRAMEBUFFER, Bound );
 }
@@ -1360,10 +1339,6 @@ UBOOL UUC2GLRenderDevice::UploadMainDepth( const DWORD* Rows, INT Width, INT Hei
 			glBindTexture( GL_TEXTURE_2D, 0 );
 		return 1;
 	}
-#ifdef __EMSCRIPTEN__
-	// WEBGL_depth_texture forbids texSubImage2D on a depth texture.
-	return 0;
-#else
 	GLint Bound = 0;
 	Raw_glGetIntegerv( GL_TEXTURE_BINDING_2D, &Bound );
 	Raw_glBindTexture( GL_TEXTURE_2D, MainDepthStencil );
@@ -1375,7 +1350,6 @@ UBOOL UUC2GLRenderDevice::UploadMainDepth( const DWORD* Rows, INT Width, INT Hei
 	if( Error != GL_NO_ERROR )
 		debugf( NAME_Warning, TEXT("UC2GLDrv: the depth upload of the self-test failed (GL error 0x%04x)"), (INT)Error );
 	return Error == GL_NO_ERROR;
-#endif
 }
 
 void UUC2GLRenderDevice::TexImage2D( GLenum Target, INT Level, GLint Internal, INT Width, INT Height, GLenum Format, GLenum Type, const BYTE* Data )
@@ -1502,13 +1476,9 @@ void UUC2GLRenderDevice::DetectCapabilities()
 	CapDepthTexture = CapFragDepth = CapUIntIndex = CapFragmentHighp = 1;
 	if( IsGLES )
 	{
-		CapDepthTexture		= ( FindRawExt("GL_OES_depth_texture") || FindRawExt("WEBGL_depth_texture") || FindRawExt("GL_WEBGL_depth_texture") )
-#ifndef __EMSCRIPTEN__
-							&& FindRawExt("GL_OES_packed_depth_stencil")
-#endif
-							;
-		CapFragDepth		= FindRawExt("GL_EXT_frag_depth") || FindRawExt("EXT_frag_depth");
-		CapUIntIndex		= FindRawExt("GL_OES_element_index_uint") || FindRawExt("OES_element_index_uint");
+		CapDepthTexture		= FindRawExt("GL_OES_depth_texture") && FindRawExt("GL_OES_packed_depth_stencil");
+		CapFragDepth		= FindRawExt("GL_EXT_frag_depth");
+		CapUIntIndex		= FindRawExt("GL_OES_element_index_uint");
 		// OpenGL ES 3.0 / WebGL 2 have depth textures (sized DEPTH24_STENCIL8), 32-bit indices
 		// and, in the GLSL ES 3.00 GL4ES emits there, gl_FragDepth in core: a WebGL 2 context lists
 		// none of the extension names above.

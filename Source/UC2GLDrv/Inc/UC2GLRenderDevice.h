@@ -128,7 +128,7 @@ public:
 	// MainColorTexture / MainDepthStencil are its resolve, in MainResolveFramebuffer, brought up
 	// to date (ResolveMain) before anything reads them: the copies the post-process samples,
 	// the depth copy, the present pass, ReadPixels. Desktop GL and OpenGL ES 3 / WebGL 2 through
-	// GL4ES; OpenGL ES 2 / WebGL 1 have no multisampled framebuffers and get no anti-aliasing.
+	// GL4ES; OpenGL ES 2 has no multisampled framebuffers and gets no anti-aliasing.
 	INT								NumAASamples;
 	INT								MainSamples;			// 0: the main framebuffer is single-sampled
 	GLuint							MainResolveFramebuffer,
@@ -309,16 +309,16 @@ public:
 
 	// The GL binding (UC2GLBinding.h). This class binds desktop OpenGL through SDL;
 	// UC2GL4ESDrv.UC2GL4ESRenderDevice overrides the Binding* virtuals to bind OpenGL ES 3 /
-	// WebGL 2 (ES 2 / WebGL 1 as the fallback) through GL4ES. Everything else is the same object
+	// WebGL 2 (natively ES 2 as the fallback) through GL4ES. Everything else is the same object
 	// code for both.
 	UBOOL							IsGLES;				// the context is OpenGL ES (behind GL4ES)
 	// The OpenGL ES major version behind GL4ES: 3 (OpenGL ES 3.0 / WebGL 2: depth textures,
 	// multisampled framebuffers, gl_FragDepth and fragment highp in core; GL4ES emits GLSL ES 3.00)
-	// or 2 (OpenGL ES 2 / WebGL 1: each of those an extension, with the fallbacks). 0 on desktop GL.
+	// or 2 (OpenGL ES 2: each of those an extension, with the fallbacks). 0 on desktop GL.
 	INT								GLESMajor;
 	// Depth-stencil storage and attachments go through the binding on desktop GL and on
 	// OpenGL ES 3 / WebGL 2 through GL4ES (our fork sizes depth formats and passes the DEPTH_STENCIL
-	// attachment point, multisampled storage and blits through); around GL4ES on OpenGL ES 2 / WebGL 1.
+	// attachment point, multisampled storage and blits through); around GL4ES on OpenGL ES 2.
 	UBOOL DepthStencilThroughBinding() { return !IsGLES || GLESMajor >= 3; }
 	// What the context can do; all true on desktop GL. Each has its fallback, and a switch
 	// that masks it so the fallback can be tested where the capability exists
