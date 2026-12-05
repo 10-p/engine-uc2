@@ -372,7 +372,7 @@ endif()
 # Video: libtheora 1.2.0, decoder only, vendored (Thirdparty/Theora/README.uc2); every target.
 add_subdirectory(Thirdparty/Theora)
 
-# GL4ES: the driver's desktop OpenGL calls translated to OpenGL ES 3 / WebGL 2 (ES 2 / WebGL 1 as the fallback),
+# GL4ES: the driver's desktop OpenGL calls translated to OpenGL ES 3 / WebGL 2 (natively ES 2 as the fallback),
 # fetched from a fork branch. The web and Android builds render through it; the native Linux build carries it too,
 # as the second binding of the one GL driver (Source/UC2GL4ESDrv, `-GL4ES`), so the renderer tests run the web
 # code path without a browser. Not built on Windows.

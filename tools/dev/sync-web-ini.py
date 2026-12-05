@@ -5,8 +5,9 @@
   tools/dev/sync-web-ini.py --check    exit 1 if they are not what this script would write
 
 The web build preloads Engine/Config/web/*.ini as /System/Default.ini and /System/DefUser.ini. They are the
-native files with the differences listed in DELTAS below, and the keys and sections listed in WEB_KEYS /
-WEB_SECTIONS kept as the current web file has them (the web audio and movie set-up), and nothing else, so that a change of the native
+native files with the differences listed in DELTAS below, the keys listed in WEB_DROPS left out, and the keys and
+sections listed in WEB_KEYS / WEB_SECTIONS kept as the current web file has them (the web audio and movie set-up), and
+nothing else, so that a change of the native
 defaults (key bindings, the menus' key table, pad map, renderer settings) reaches the browser without anybody
 copying it by hand. Bytes are kept as they are (Latin-1), and every file in Engine/Config and Engine/Config/web has
 LF line endings, as in the sibling engines: the script refuses a CR anywhere (--check fails, a rewrite stops) and
@@ -42,6 +43,12 @@ WEB_KEYS = [('Default.ini', 'Engine.Engine', 'AudioDevice')]
 WEB_SECTIONS = [('Default.ini', 'UC2ALAudio.UC2ALAudioSubsystem'), ('Default.ini', 'UC2Movie'),
                 # the WebRTC driver's own config section (no native counterpart)
                 ('Default.ini', 'WebRTCDrv.WebRTCNetDriver')]
+
+# Keys the web file leaves out, settings the web build does not read: (file, section, key).
+WEB_DROPS = [
+    # The page is always WebGL 2: the OpenGL ES version the GL4ES device asks for is a native setting.
+    ('Default.ini', 'UC2GL4ESDrv.UC2GL4ESRenderDevice', 'GLESVersion'),
+]
 
 def sections(lines):
     """[(name or None, first line index, end index)] over a list of lines."""
@@ -109,6 +116,14 @@ def build(name):
                 break
         if not done:
             sys.exit('%s: [%s] %s not found' % (name, section, key))
+    for f, section, key in WEB_DROPS:
+        if f != name:
+            continue
+        at = [i for (sec, a, b) in sections(lines) if sec == section
+              for i in range(a, b) if lines[i].startswith(key + '=')]
+        if not at:
+            sys.exit('%s: [%s] %s not found' % (name, section, key))
+        del lines[at[0]]
     return nl.join(lines).encode('latin-1')
 
 def main():

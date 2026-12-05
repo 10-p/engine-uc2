@@ -9,7 +9,7 @@ target_sources(${PROJECT_NAME} PRIVATE Src/SDLLaunchWeb.cpp)
 set_target_properties(${PROJECT_NAME} PROPERTIES OUTPUT_NAME SDLLaunch SUFFIX ".js")
 
 # The WebGL versions the module is linked for (the GL block below), also reported in meta.json.
-set(SDLLAUNCH_WEBGL_MIN 1)
+set(SDLLAUNCH_WEBGL_MIN 2)
 set(SDLLAUNCH_WEBGL_MAX 2)
 
 if(UE_WEB_PERF)
@@ -132,8 +132,7 @@ if(TARGET UC2GL4ESDrv)
   target_link_options(${PROJECT_NAME} PRIVATE
     # gl4es and the driver's raw table look GLES entry points up by name (emscripten_webgl_get_proc_address).
     -sGL_ENABLE_GET_PROC_ADDRESS=1
-    # WebGL 2 = OpenGL ES 3.0 through gl4es' ES 3 back end (the fork), with WebGL 1 kept for browsers
-    # without WebGL 2 (UC2GL4ESDrv falls back; MIN 1 keeps Emscripten's WebGL 1 paths and extension names).
+    # WebGL 2 only = OpenGL ES 3.0 through gl4es' ES 3 back end (the fork).
     # FULL_ES2: client-side array emulation for whatever gl4es still sends that way (the driver itself sends
     # none).
     -sMIN_WEBGL_VERSION=${SDLLAUNCH_WEBGL_MIN}

@@ -7,7 +7,7 @@
 	Web: under PROXY_TO_PTHREAD the canvas belongs to the engine's worker
 	(OFFSCREENCANVASES_TO_PTHREAD), and SDL's GL path is EGL, which Emscripten runs on the
 	browser's main thread, where the canvas no longer is (Emscripten issue 24792). So SDL
-	keeps the window and the input only, and the WebGL 2 (or 1) context is created here, directly
+	keeps the window and the input only, and the WebGL 2 context is created here, directly
 	on the worker; the
 	frame is presented with emscripten_webgl_commit_frame (the link has
 	-sOFFSCREEN_FRAMEBUFFER, without which that call does nothing).
@@ -64,17 +64,22 @@ void UUC2GL4ESRenderDevice::StaticConstructor()
 	GLESVersion = 3;
 }
 
-// The version asked for: 3 unless the ini says 2.
+// The version asked for: natively 3 unless the ini says 2.
 static INT RequestedGLES( INT GLESVersion )
 {
+#if defined(__EMSCRIPTEN__)
+	// WebGL 2 is OpenGL ES 3.0.
+	return 3;
+#else
 	return GLESVersion == 2 ? 2 : 3;
+#endif
 }
 
 const TCHAR* UUC2GL4ESRenderDevice::BindingName()
 {
 	INT Major = GLESMajor ? GLESMajor : RequestedGLES( GLESVersion );
 #if defined(__EMSCRIPTEN__)
-	return Major >= 3 ? TEXT("WebGL 2 through GL4ES") : TEXT("WebGL 1 through GL4ES");
+	return TEXT("WebGL 2 through GL4ES");
 #else
 	return Major >= 3 ? TEXT("OpenGL ES 3 through GL4ES") : TEXT("OpenGL ES 2 through GL4ES");
 #endif
@@ -141,10 +146,8 @@ UBOOL UUC2GL4ESRenderDevice::BindingCreateContext( UViewport* Viewport, UBOOL Fu
 	}
 	EmscriptenWebGLContextAttributes Attrs;
 	emscripten_webgl_init_context_attributes( &Attrs );
-	// WebGL 2 = OpenGL ES 3.0, through GL4ES' ES 3 back end (our fork); WebGL 1 = OpenGL ES 2
-	// where the browser has no WebGL 2 or the ini asks for it (GLESVersion=2).
-	INT Major = RequestedGLES( GLESVersion );
-	Attrs.majorVersion					= Major >= 3 ? 2 : 1;
+	// WebGL 2 = OpenGL ES 3.0, through GL4ES' ES 3 back end (our fork).
+	Attrs.majorVersion					= 2;
 	Attrs.minorVersion					= 0;
 	// The canvas only receives the present pass: the scene has its own framebuffer object
 	// with depth and stencil, and the picture is opaque.
@@ -160,26 +163,19 @@ UBOOL UUC2GL4ESRenderDevice::BindingCreateContext( UViewport* Viewport, UBOOL Fu
 	Attrs.explicitSwapControl			= 1;
 	Attrs.renderViaOffscreenBackBuffer	= 1;
 	GWebGLContext = emscripten_webgl_create_context( "#canvas", &Attrs );
-	if( GWebGLContext <= 0 && Major >= 3 )
-	{
-		debugf( NAME_Init, TEXT("UC2GL4ESDrv: no WebGL 2 context on the engine's thread (result %i): trying WebGL 1"), (INT)GWebGLContext );
-		Major = 2;
-		Attrs.majorVersion = 1;
-		GWebGLContext = emscripten_webgl_create_context( "#canvas", &Attrs );
-	}
 	if( GWebGLContext <= 0 )
 	{
-		debugf( NAME_Init, TEXT("UC2GL4ESDrv: could not create a WebGL context on the engine's thread (result %i)"), (INT)GWebGLContext );
+		debugf( NAME_Warning, TEXT("UC2GL4ESDrv: could not create a WebGL 2 context on the engine's thread (result %i)"), (INT)GWebGLContext );
 		GWebGLContext = 0;
 		return 0;
 	}
-	GLESMajor = Major;
+	GLESMajor = 3;
 	if( emscripten_webgl_make_context_current( GWebGLContext ) != EMSCRIPTEN_RESULT_SUCCESS )
 	{
 		debugf( NAME_Init, TEXT("UC2GL4ESDrv: could not make the WebGL context current") );
 		return 0;
 	}
-	debugf( NAME_Init, TEXT("UC2GL4ESDrv: WebGL %i context created on the engine's thread (handle %i; alpha 0, depth 0, stencil 0, antialias 0, explicit swap)"), Major >= 3 ? 2 : 1, (INT)GWebGLContext );
+	debugf( NAME_Init, TEXT("UC2GL4ESDrv: WebGL 2 context created on the engine's thread (handle %i; alpha 0, depth 0, stencil 0, antialias 0, explicit swap)"), (INT)GWebGLContext );
 	return 1;
 #else
 	// SDL2Drv creates the GL window and context for BLIT_OpenGL, from the attributes above.

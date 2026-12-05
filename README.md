@@ -17,12 +17,12 @@ tracked. The repository holds no UnrealScript either, only our changes to the sc
 ## Changes from the original source
 
 - **WebAssembly build**: the engine as `SDLLaunch.{js,wasm,data}` plus `meta.json`, on a worker with WasmFS fed by
-  the host and WebGL 2 (WebGL 1 as the fallback); package loads and a failed map fail soft; `ucc-bin.js` runs the
+  the host and WebGL 2; package loads and a failed map fail soft; `ucc-bin.js` runs the
   commandlets under Node.
 - **SDL2 client** (`SDL2Drv`) in place of WinDrv: windows, keyboard, mouse, text input and game pads.
 - **OpenGL renderer** (`UC2GLDrv`): Epic's D3DDrv carried onto OpenGL 2 with framebuffer objects, the Xbox pixel
   shaders translated to GLSL, gamma in a present pass, multisampling.
-- **GL4ES renderer** (`UC2GL4ESDrv`): the same driver on OpenGL ES 3 / WebGL 2 (ES 2 / WebGL 1 as the fallback)
+- **GL4ES renderer** (`UC2GL4ESDrv`): the same driver on OpenGL ES 3 / WebGL 2 (natively ES 2 as the fallback)
   through gl4es; the web renderer, and the `-GL4ES` device on Linux.
 - **Null renderer**: Epic's `NullRenderDevice`, chosen by the ini, by `-NULLRENDERER`, or when the ini names a device
   the build lacks.
