@@ -38,6 +38,7 @@ public:
 	virtual void BindingGetDrawableSize( UViewport* Viewport, INT& Width, INT& Height );
 	virtual void BindingSetSwapInterval( INT Interval );
 	virtual void BindingSwap( UViewport* Viewport );
+	virtual void BindingMainFramebuffer( GLuint Framebuffer );
 };
 
 #endif

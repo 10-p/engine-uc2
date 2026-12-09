@@ -1053,6 +1053,7 @@ UBOOL UUC2GLRenderDevice::CreateMainFramebuffer( INT Width, INT Height )
 		}
 	}
 	ResolvedColorVersion = ResolvedDepthVersion = -1;
+	BindingMainFramebuffer( MainFramebuffer );
 
 	MainWidth	= Width;
 	MainHeight	= Height;
