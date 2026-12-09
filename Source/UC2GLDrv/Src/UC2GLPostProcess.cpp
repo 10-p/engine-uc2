@@ -486,7 +486,7 @@ void UUC2GLRenderDevice::UpdateSampledTexture( FOpenGLTexture* Texture )
 	if( Texture->DefaultUsage == FRenderTarget::RT_MATERIAL_USE_DEPTHBUFFER )
 	{
 		// Desktop GL: the main depth buffer is a texture and one quad re-encodes it.
-		// (WebGL without WEBGL_depth_texture: this is the place where the depth colour
+		// (OpenGL ES 2 without OES_depth_texture: this is the place where the depth colour
 		// would instead come from a cheap pass that draws the scene's depth as colour.)
 		if( !DepthColorTexture )
 		{
@@ -495,7 +495,7 @@ void UUC2GLRenderDevice::UpdateSampledTexture( FOpenGLTexture* Texture )
 		}
 		if( !MainDepthStencil )
 		{
-			// A context without depth textures (CapDepthTexture; WebGL 1 without WEBGL_depth_texture)
+			// A context without depth textures (CapDepthTexture; OpenGL ES 2 without OES_depth_texture)
 			// has no fallback (it would be a second draw of every depth-writing primitive into this
 			// target): the depth colour says "near" everywhere, and the depth of field, its only
 			// reader, leaves the picture sharp instead of blurring all of it.
@@ -982,7 +982,7 @@ void FOpenGLRenderInterface::CopyDepthBuffer( FRenderTarget* DestTarget, FRender
 
 	if( !RenDev->MainDepthStencil )
 	{
-		// A context without depth textures (WebGL 1 without WEBGL_depth_texture) has no scene
+		// A context without depth textures (OpenGL ES 2 without OES_depth_texture) has no scene
 		// depth a shader can read, so neither the copy nor the in-shader test below can be done
 		// (no fallback). The target's
 		// depth is cleared: what is drawn into it (the distortion accumulation) is not hidden
@@ -1023,7 +1023,7 @@ void FOpenGLRenderInterface::CopyDepthBuffer( FRenderTarget* DestTarget, FRender
 	RenDev->ResolveMain( 0, 1 );
 	if( !RenDev->CapFragDepth )
 	{
-		// A context without gl_FragDepth (WebGL 1 without EXT_frag_depth): the depth
+		// A context without gl_FragDepth (OpenGL ES 2 without EXT_frag_depth): the depth
 		// cannot be written by a shader, so it is not copied. The target's depth is cleared
 		// instead (the accumulation passes still test against each other there), and every
 		// program pass drawn into this target until the next frame compares its fragment's

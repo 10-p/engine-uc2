@@ -17,9 +17,9 @@ class UUC2GL4ESRenderDevice : public UUC2GLRenderDevice
 {
 	DECLARE_CLASS(UUC2GL4ESRenderDevice,UUC2GLRenderDevice,CLASS_Config,UC2GL4ESDrv)
 public:
-	// Which OpenGL ES the binding asks for (ini GLESVersion): 3 = OpenGL ES 3.0 / WebGL 2
-	// (the default), 2 = OpenGL ES 2 / WebGL 1. Where a version-3 context cannot be had, the
-	// binding falls back to 2; GLESMajor (base class) says what was obtained.
+	// Which OpenGL ES the native binding asks for (ini GLESVersion): 3 = OpenGL ES 3.0 (the
+	// default), 2 = OpenGL ES 2. Where a version-3 context cannot be had, the binding falls back
+	// to 2; GLESMajor (base class) says what was obtained. The web is always WebGL 2.
 	INT GLESVersion;
 
 	UUC2GL4ESRenderDevice();

@@ -3,7 +3,7 @@
 #
 # Not a second driver. The renderer is Source/UC2GLDrv, compiled once; this package is a subclass of its
 # device that overrides the binding (an OpenGL ES 3 context, ES 2 as the fallback, through SDL/EGL on Linux;
-# WebGL 2, WebGL 1 as the fallback, on the web; entry points from gl4es, which translates the driver's
+# WebGL 2 on the web; entry points from gl4es, which translates the driver's
 # desktop-GL calls). It is the only code that links gl4es. On Linux it is the -GL4ES device, so the
 # renderer tests run the web code path without a browser.
 #=============================================================================
