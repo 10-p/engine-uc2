@@ -38,6 +38,7 @@ extern "C"
 	void* gl4es_GetProcAddress( const char* Name );
 	// include/gl4estranscode.h
 	unsigned int gl4es_dxt_upload_format( unsigned int DXTFormat );
+	void gl4es_framebufferRedrawn( unsigned int Framebuffer, int Redrawn );
 }
 
 /*-----------------------------------------------------------------------------
@@ -303,7 +304,8 @@ UBOOL UUC2GL4ESRenderDevice::BindingInit()
 	setenv( "LIBGL_FBOUNBIND",		"0", 1 );
 	// [UC2GL4ESDrv.UC2GL4ESRenderDevice] AsyncShaders (False when absent): gl4es builds a new fixed-function program in
 	// the background and skips the draws that need it until it is built, where the context can tell a link is done
-	// without waiting (its USAGE.md). A draw into a framebuffer object waits for its program.
+	// without waiting (its USAGE.md). Of the framebuffer objects, only the main one skips draws (BindingMainFramebuffer); a
+	// draw into another waits for its program.
 	{
 		UBOOL AsyncShaders = 0;
 		GConfig->GetBool( TEXT("UC2GL4ESDrv.UC2GL4ESRenderDevice"), TEXT("AsyncShaders"), AsyncShaders );
@@ -348,6 +350,13 @@ void* UUC2GL4ESRenderDevice::BindingGetProcAddress( const char* Name )
 void* UUC2GL4ESRenderDevice::BindingGetRawProcAddress( const char* Name )
 {
 	return UC2GL4ES_RawGetProcAddress( Name );
+}
+
+// The scene is drawn into the main framebuffer again whole every frame: with async shader compilation a draw there
+// whose program is not built yet is skipped for that frame instead of waiting for the build.
+void UUC2GL4ESRenderDevice::BindingMainFramebuffer( GLuint Framebuffer )
+{
+	gl4es_framebufferRedrawn( Framebuffer, 1 );
 }
 
 /*-----------------------------------------------------------------------------

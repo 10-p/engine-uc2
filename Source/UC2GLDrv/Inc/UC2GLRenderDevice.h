@@ -345,6 +345,8 @@ public:
 	virtual void BindingSwap( UViewport* Viewport );
 	// Whether the window shows the present pass's picture (the frame drawn through it), so a shot does too.
 	virtual UBOOL BindingShowsPresentPass() { return 1; }
+	// The main framebuffer, (re)created: the scene is drawn into it again whole every frame.
+	virtual void BindingMainFramebuffer( GLuint Framebuffer ) {}
 	// The hardware's extension string (GLES: not gl4es' emulated one), space separated.
 	UBOOL FindRawExt( const char* Name );
 	// The first lines of every GLSL source this driver compiles.
