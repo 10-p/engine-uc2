@@ -16,8 +16,10 @@ Output (--out <game folder>):
   Maps/xbox-packages.txt                     per stream and per package what was found, merged and left out
   Held/Maps/<Map>.ut2                        a map held back: an export the Xbox loaded with it (one of the map's
                                              exports with a load flag, or one its loader queued from another package)
-                                             was not placed, or a texture its terrains read holds no pixels; the
-                                             report lists them. The game does not see this folder.
+                                             was not placed, a texture its terrains read holds no pixels, or a
+                                             mip the stream skipped and its replay read (or, without a replay, any
+                                             such mip) was not found; the report lists them. The game does not see
+                                             this folder.
 
 Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
 cookprogress.py). A package several streams hold (a static mesh package several maps use) is merged: the tables must
@@ -31,6 +33,7 @@ empty. tools/cook.py runs it as one step of an archive disc's cook.
 """
 
 import argparse
+import bisect
 import concurrent.futures
 import os
 import struct
@@ -267,7 +270,6 @@ def replay_reads(d):
 
 def covered(spans, a, b):
     """Whether the sorted merged spans cover [a, b)."""
-    import bisect
     k = bisect.bisect_right(spans, (a, float('inf'))) - 1
     return b <= a or k >= 0 and spans[k][0] <= a and spans[k][1] >= b
 
@@ -347,6 +349,14 @@ def apply_replay(d, merged):
         pkg = build(name, m['tables'], {})
         counts = {'equal': 0, 'corrected': 0, 'added': 0, 'mips added': 0}
         corrected = []
+        # what the replay read anything of: the objects the Xbox loaded from this package
+        m['replayed'] = True
+        read = m.setdefault('read', set())
+        starts = [x for x, _ in spans]
+        for i, e in enumerate(pkg.exports):
+            k = bisect.bisect_left(starts, e.offset + e.size)
+            if e.size and k and spans[k - 1][1] > e.offset:
+                read.add(i)
         for i, e in enumerate(pkg.exports):
             # the table's flags: build() clears the load flags of what has no data yet
             if not e.size or not m['tables'][6][i][4] & uc2xpkg.RF_LoadRuntime or e.offset + e.size > len(raw):
@@ -354,6 +364,11 @@ def apply_replay(d, merged):
             got = replay_cut(pkg, i, raw, spans)
             if got is None:
                 continue
+            if pkg.export_class(i) in ue2lin.TEXTURES:
+                # the mips no replay read: several replays of one package narrow them down
+                unread = {k for k, _ in got[3]}
+                had = m.setdefault('unread', {}).get(i)
+                m['unread'][i] = unread if had is None else had & unread
             old = m['cuts'].get(i)
             if old is not None and old[0] == got[0]:
                 counts['equal'] += 1
@@ -388,24 +403,34 @@ def texture_pixels(name, m, i):
 
 
 def holes(results, merged):
-    """The maps not to ship: {map package: [(package, export)]} of the exports their stream's loader read that no
-    cut placed. Every export of a map with a load flag (all but the editor's brushes, models and polys) was loaded
-    by the Xbox when it loaded the map, and so was every export of another package the loader queued for it. A
-    texture a terrain reads (its heightmap, alpha, density and scale maps) must hold pixels too."""
+    """The maps not to ship: {map package: [(package, export, why)]}. Every export of a map with a load flag (all
+    but the editor's brushes, models and polys; with a replay of the map, those it read) was loaded by the Xbox
+    when it loaded the map, and so was every export of another package the loader queued for it: each must be
+    placed (why ''). A texture a terrain reads
+    (its heightmap, alpha, density and scale maps) must hold pixels ('terrain'). A texture mip the stream skipped
+    at load and the cut did not find later must be one an engine replay of the stream never read ('mips'): the
+    Xbox read the others when it drew the texture."""
     held = {}
     for out in results.values():
         mp = out['map']
         if mp not in merged:
             continue
         m = merged[mp]
-        got = {(mp, i) for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5] and
-               i not in m['cuts']}
-        got |= {(n, i) for n, i in out['queued'] if n in merged and i not in merged[n]['cuts']}
-        # a texture a terrain reads with no pixels at all: the terrain cannot be set up from it
-        got |= {(mp, i) for i in out['terrain'] if i in m['cuts'] and not texture_pixels(mp, m, i)}
+        # with a replay, what it read of the map is what the Xbox loaded
+        got = {(mp, i, '') for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5] and
+               i not in m['cuts'] and (not m.get('replayed') or i in m['read'])}
+        got |= {(n, i, '') for n, i in out['queued'] if n in merged and i not in merged[n]['cuts']}
+        got |= {(mp, i, 'terrain') for i in out['terrain'] if i in m['cuts'] and not texture_pixels(mp, m, i)}
+        for n, cut in out['packages'].items():
+            final = merged.get(n, {}).get('cuts', {})
+            for i, c in cut['cuts'].items():
+                if c[3] and i in final:
+                    unread = merged[n].get('unread', {}).get(i)
+                    if any(unread is None or k not in unread for k, _ in final[i][3]):
+                        got.add((n, i, 'mips'))
         if got:
             held[mp] = sorted(got)
-    for name in {n for v in held.values() for n, _ in v}:
+    for name in {n for v in held.values() for n, _, _ in v}:
         merged[name]['pkg'] = build(name, merged[name]['tables'], {})
     return held
 
@@ -528,12 +553,15 @@ def main():
                               good, paths) if paths else ''))
         report.extend('    ' + c for c in m['conflicts'])
         if name in held:
-            report.append('    HELD BACK (written to %s/%s): %d exports the Xbox loaded are not placed: %s' % (
+            why = {'terrain': 'a terrain\'s, no pixels', 'mips': 'mips the Xbox read not found'}
+
+            def note(n, w):
+                parts = ([] if n == name else [n.replace('\\', '/').rsplit('/', 1)[-1]]) + ([why[w]] if w else [])
+                return ' (%s)' % ', '.join(parts) if parts else ''
+            report.append('    HELD BACK (written to %s/%s): %d objects the Xbox loaded are not placed whole: %s' % (
                 HELD, rel, len(held[name]), ', '.join(
-                    '%s %s%s' % (merged[n]['pkg'].export_class(i), merged[n]['pkg'].export_path(i),
-                                 ' (%s)' % n.replace('\\', '/').rsplit('/', 1)[-1] if n != name else
-                                 ' (a terrain\'s, no pixels)' if i in merged[n]['cuts'] else '')
-                    for n, i in held[name])))
+                    '%s %s%s' % (merged[n]['pkg'].export_class(i), merged[n]['pkg'].export_path(i), note(n, w))
+                    for n, i, w in held[name])))
     for path, err in failed:
         report.append('%s: FAILED: %s' % (os.path.basename(path), err))
     os.makedirs(os.path.join(a.out, 'Maps'), exist_ok=True)

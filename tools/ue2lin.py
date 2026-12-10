@@ -958,6 +958,31 @@ def model_polys_ref(d, at, end, prof):
     return r.p, ref
 
 
+def model_brush_poly(d, at, end, prof):
+    """The highest brush poly (FBspSurf::iBrushPoly) of a Model's surfaces, after its tags at d[at]; -1 when
+    none names one."""
+    r = Reader(d, at, end)
+    idx = prof.read_index
+    r.take(41)
+    r.take(12 * r.index())
+    r.take(12 * r.index())
+    for _ in range(r.index()):
+        r.take(25)
+        for _ in range(7):
+            r.index()
+        r.take(16 + 3 + 8 + 12)
+    top = -1
+    for _ in range(r.index()):
+        idx(r)
+        r.take(4)
+        for _ in range(4):
+            r.index()
+        top = max(top, r.index())
+        idx(r)
+        r.take(20)
+    return top
+
+
 def model_tail_end(d, at, end, prof):
     """Unreal Championship's UModel::Serialize after the Polys reference at d[at]: Bounds (25 bytes each),
     LeafHulls (4), Leaves (three compact indices, VisibleZones), Lights, RootOutside, Linked, Sections
@@ -1313,6 +1338,14 @@ class Replay:
             rest = e.size - (q - p)
             if polys is None or polys.taken != pe.size or q + pe.size + rest > self.end:
                 return None
+            # a level's brush Model names polys of its own Polys only (its surfaces' brush polys)
+            if sp is self.packages[0] and lit == -1:
+                try:
+                    count = struct.unpack_from('<i', polys.data, ue2fmt.tags_end(pkg, polys.data, pe.flags))[0]
+                    if model_brush_poly(d, p + head, q, pkg.profile) >= count:
+                        return None
+                except (FormatError, struct.error):
+                    return None
             data = d[p:q] + d[q + pe.size:q + pe.size + rest]
             if model_tail_end(data, q - p, len(data), pkg.profile) not in (len(data), lit):
                 return None

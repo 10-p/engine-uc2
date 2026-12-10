@@ -179,7 +179,8 @@ disc by its module archive, `System/XBoxGame.umd`.
   format. The reads of the archive's packages are recognised and passed over; the level's objects are found in
   the order the loader read them (the Level, its Model, then each object as the loaded ones referred to it, also
   through the references inside struct values), each checked against its class's layout where the cook knows it
-  (textures, static meshes, Models, terrain, static mesh instances, Karma properties). A texture's mips come
+  (textures, static meshes, Models, terrain, static mesh instances, Karma properties; a level's brush Model only
+  with a Polys that holds every brush poly its surfaces name). A texture's mips come
   later in the stream, where the Xbox first drew or precached the texture, and are put back. A static mesh package
   several maps use is merged from all of them; when two maps' streams give an object different bytes, the bytes
   most streams give are kept and the others are reported. What the Xbox never loaded is not on the disc: the
@@ -187,8 +188,11 @@ disc by its module archive, `System/XBoxGame.umd`.
   (`RawTriangles`) and the mips it never drew; these are written empty. `Maps/xbox-packages.txt` says, per stream
   and per package, what was found and what is missing. A map is part of the game folder only when every object
   the Xbox loaded with it is placed: each of the map's objects with a load flag (all but the editor's brushes,
-  models and polys) and each object of another package its stream queued, and every texture a terrain reads (its
-  heightmap, alpha, density and scale maps) must hold pixels. A map that fails is written to `Held/Maps/` instead,
+  models and polys; with an engine replay of the map, those it read) and each object of another package its stream
+  queued, and every texture a terrain reads (its
+  heightmap, alpha, density and scale maps) must hold pixels, and every mip the stream skipped at load must be
+  found later in it, or be one the map's engine replay never read (the Xbox read the others when it drew the
+  texture). A map that fails is written to `Held/Maps/` instead,
   which the game does not read, and the report lists what it lacks (`HELD BACK`). An engine replay of a map's
   stream (`--replay <dir>`: the packages the engine wrote while it loaded the stream, each byte at its file offset,
   and `reads.txt`, one line per read: phase, stream position, archive path, file offset, length) fills in what the
