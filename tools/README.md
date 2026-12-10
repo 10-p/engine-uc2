@@ -176,12 +176,15 @@ disc by its module archive, `System/XBoxGame.umd`.
   maps use (`StaticMeshes/*.usx`) are not in the archive: each `.lin` holds every byte the Xbox read to load a
   level, and `cook-lin-packages.py` (with `ue2lin.py`) cuts the packages back out of the streams, in their own
   format. The reads of the archive's packages are recognised and passed over; the level's objects are found in
-  the order the loader read them (the Level, its Model, then each object as the loaded ones referred to it). A
-  static mesh package several maps use is merged from all of them, and an object two maps hold must be the same
-  bytes. What the Xbox never loaded is not on the disc: the editor's objects (brushes and their geometry), the
-  static meshes no map uses, a static mesh's source triangles (`RawTriangles`) and the mips below a texture's LOD;
-  these are written empty. `Maps/xbox-packages.txt` says, per stream and per package, what was found and what is
-  missing. Three static mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the
+  the order the loader read them (the Level, its Model, then each object as the loaded ones referred to it, also
+  through the references inside struct values), each checked against its class's layout where the cook knows it
+  (textures, static meshes, Models, terrain, static mesh instances, Karma properties). A texture's mips come
+  later in the stream, where the Xbox first drew or precached the texture, and are put back. A static mesh package
+  several maps use is merged from all of them; when two maps' streams give an object different bytes, the bytes
+  most streams give are kept and the others are reported. What the Xbox never loaded is not on the disc: the
+  editor's objects (brushes and their geometry), the static meshes no map uses, a static mesh's source triangles
+  (`RawTriangles`) and the mips it never drew; these are written empty. `Maps/xbox-packages.txt` says, per stream
+  and per package, what was found and what is missing. Three static mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the
   four `*-Test` maps are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are
   copied; a pack's file of the same name as one of the disc's (`XMaps.int`) is merged into it, key by key. The disc's
