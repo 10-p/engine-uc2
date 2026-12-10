@@ -1459,6 +1459,7 @@ class Replay:
                 kept.append((a, z))
                 named |= set(real)
         kept.sort()
+        whole = [sg in pieces for sg in kept]      # a piece kept whole, not a run found inside one
         got = fits(kept)
         if got is not None:
             return got
@@ -1498,9 +1499,10 @@ class Replay:
             for k, (a, z) in enumerate(kept):
                 got = tokens(a, z)[0]
                 for m in range(1, min(3, len(got) - 1) + 1):
-                    if k:
+                    # a whole piece gives up only None references; a run found inside one any
+                    if k and (not whole[k] or all(x == 0 for _, _, x in got[:m])):
                         ends.append((k, 'head', m, got[m - 1][1] - got[0][0]))
-                    if k < len(kept) - 1:
+                    if k < len(kept) - 1 and (not whole[k] or all(x == 0 for _, _, x in got[-m:])):
                         ends.append((k, 'tail', m, got[-1][1] - got[-m][0]))
             for size in range(1, over + 1):
                 for drop in itertools.combinations(ends, size) if len(ends) <= 96 else ():
