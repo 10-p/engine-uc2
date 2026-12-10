@@ -1321,13 +1321,19 @@ class Replay:
 
     def frame_ok(self, pkg, p):
         """Whether the state frame at p names a class or a state as the code it runs (Node) and as its state
-        (StateNode)."""
+        (StateNode), and a class Node runs no code (its code offset is INDEX_NONE)."""
         try:
             r = Reader(self.d, p, self.end)
+            kinds = []
             for _ in range(2):
                 ref = pkg.profile.read_index(r)
                 if ref == 0 or not -len(pkg.imports) <= ref <= len(pkg.exports) or \
                         pkg.ref_class(ref) not in ('Class', 'State'):
+                    return False
+                kinds.append(pkg.ref_class(ref))
+            if pkg.profile.family == 'ue2-ut' and kinds[0] == 'Class':
+                r.take(12)
+                if r.index() != -1:
                     return False
         except FormatError:
             return False
@@ -1368,6 +1374,8 @@ class Replay:
         d = self.d
         prof = pkg.profile
         none = pkg.none_index()
+        if e.flags & ue2fmt.RF_HasStack and not self.frame_ok(pkg, p):
+            return None
         saved = self.matcher.state()
         try:
             r = Reader(d, p, self.end)
