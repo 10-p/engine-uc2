@@ -8,8 +8,9 @@ For every Textures/*.utx of the UC1 folder with a package of the same name in UT
 Cubemap whose leading mips are empty on the disc (a mip with no data) and whose other mips are, mip for mip, the same
 size and bytes as UT2003's texture of the same path gets UT2003's data for the empty ones. A package with at least
 one such texture is written to <sidecar>/Textures/ in Unreal Championship's own format (package version 119,
-licensee 30), with every lazy array's SeekPos rewritten; nothing else of the package changes. The sidecar holds
-only those packages, a report (hires-report.txt) and MANIFEST.sha256; the canonical tree stays as the disc made it.
+licensee 30), with every lazy array's SeekPos rewritten (those of every export, textures of any class included);
+nothing else of the package changes. The sidecar holds only those packages, a report (hires-report.txt) and
+MANIFEST.sha256; the canonical tree stays as the disc made it.
 """
 
 import argparse
@@ -21,6 +22,7 @@ import sys
 sys.path.insert(0, os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
 
 import ue2fmt     # noqa: E402
+import ue2lin     # noqa: E402
 import uc2xpkg    # noqa: E402
 from ue2fmt import FormatError, Reader, pack_index  # noqa: E402
 
@@ -107,11 +109,16 @@ def overlay(uc1_path, ut_path, report):
                                                                theirs[0][1], theirs[0][2]))
     if not restored:
         return None, 0
-    # every other export keeps its bytes; lazy arrays of other textures get their SeekPos rewritten as well
+    # every other export keeps its bytes; the lazy arrays of the others (textures of every texture class, light
+    # maps) get their SeekPos rewritten as well
     for i, e in enumerate(pkg.exports):
-        if pkg.export_class(i) in TEXTURES and e.size and not e.lazy:
+        if not e.size or e.lazy:
+            continue
+        if pkg.export_class(i) in TEXTURES:
             head, mine = mips(pkg, e)
             e.data, e.lazy = rebuild(e.data, head, mine)
+        else:
+            e.data, e.lazy = ue2lin.lazy_bytes(e.data, e.offset)
     return pkg, restored
 
 
