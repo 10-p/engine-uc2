@@ -117,6 +117,36 @@ def build(name, tabs, cuts):
     return pkg
 
 
+def path_check(pkg):
+    """(ReachSpecs whose Start is the NavigationPoint whose PathList holds them, ReachSpecs in PathLists): how far
+    the cut assigned a level's ReachSpecs to the right exports."""
+    prof = pkg.profile
+    owner = {}
+    for i, e in enumerate(pkg.exports):
+        if not e.data:
+            continue
+        try:
+            for t in ue2fmt.tags(pkg, e.data, e.flags):
+                if t.type == ue2fmt.ARRAY and t.name(pkg) == 'PathList':
+                    r = ue2fmt.Reader(e.data, t.value_at, t.end)
+                    for _ in range(r.index()):
+                        owner[prof.read_index(r) - 1] = i
+        except ue2fmt.FormatError:
+            pass
+    good = 0
+    for j, i in owner.items():
+        e = pkg.exports[j] if 0 <= j < len(pkg.exports) else None
+        if e is None or not e.data:
+            continue
+        try:
+            for t in ue2fmt.tags(pkg, e.data, e.flags):
+                if t.name(pkg) == 'Start' and prof.read_index(ue2fmt.Reader(e.data, t.value_at, t.end)) == i + 1:
+                    good += 1
+        except ue2fmt.FormatError:
+            pass
+    return good, len(owner)
+
+
 def check_lazy(path, lazies):
     """The written package's lazy arrays: each SeekPos must be the file offset where its array ends (a compact count
     and that many bytes; an empty RawTriangles is the count 0 alone). Returns the exports whose arrays do not."""
@@ -211,10 +241,13 @@ def main():
         os.replace(dst + '.part', dst)
         written += 1
         skipped = sum(c[2] for c in m['cuts'].values())
+        good, paths = path_check(pkg)
         report.append('%s: %d of %d loadable exports from %d stream(s) (%s), %d bytes of skipped lazy arrays '
-                      'written empty, %d conflicts' % (rel, len([i for i in loadable if i in m['cuts']]),
-                                                         len(loadable), len(m['streams']), ', '.join(m['streams']),
-                                                         skipped, len(m['conflicts'])))
+                      'written empty, %d conflicts%s' % (
+                          rel, len([i for i in loadable if i in m['cuts']]), len(loadable), len(m['streams']),
+                          ', '.join(m['streams']), skipped, len(m['conflicts']),
+                          ', %d of %d ReachSpecs start at the NavigationPoint whose PathList holds them' % (
+                              good, paths) if paths else ''))
         report.extend('    ' + c for c in m['conflicts'])
     for path, err in failed:
         report.append('%s: FAILED: %s' % (os.path.basename(path), err))

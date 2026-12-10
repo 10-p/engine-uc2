@@ -1133,32 +1133,65 @@ class Replay:
 
     def _actor_list(self, pkg, d, pieces, n, extra):
         """The actor list's bytes from the pieces of its span the matcher left, without extra bytes of other reads:
-        the smallest pieces are dropped first, so that n distinct actors (or None) remain. None when no choice
-        fits."""
+        a piece of the list is whole compact references to actors (a nested load comes between two of them), so
+        the pieces that are not are dropped first, then the smallest ones, until n distinct actors (or None) remain
+        in exactly the bytes wanted. None when no choice fits."""
         if extra < 0:
             return None
 
-        def parse(keep):
-            r = Reader(b''.join(d[a:z] for a, z in keep))
-            refs = []
+        def refs_of(a, z):
+            r = Reader(d, a, z)
+            out = []
             try:
-                while r.p < len(r.d):
-                    refs.append(pkg.profile.read_index(r))
+                while r.p < z:
+                    out.append(pkg.profile.read_index(r))
             except FormatError:
                 return None
+            return out
+
+        def actor(x):
+            if x == 0:
+                return True
+            if not 0 < x <= len(pkg.exports):
+                return False
+            cls = pkg.export_class(x - 1).lower()
+            return cls not in self.known.types.supers or self.is_a(cls, 'actor')
+
+        def parse(keep):
+            refs = []
+            for a, z in keep:
+                got = refs_of(a, z)
+                if got is None:
+                    return None
+                refs += got
             real = [x for x in refs if x]
-            if len(refs) != n or len(set(real)) != len(real) or any(not 0 < x <= len(pkg.exports) for x in real):
+            if len(refs) != n or len(set(real)) != len(real) or not all(actor(x) for x in real):
                 return None
-            return r.d
+            return b''.join(d[a:z] for a, z in keep)
         if extra == 0:
             return parse(pieces)
-        small = sorted((z - a, k) for k, (a, z) in enumerate(pieces) if z - a <= 16)
+        # pieces that are not whole references to actors are other reads
+        keep, gone = [], 0
+        for a, z in pieces:
+            got = refs_of(a, z)
+            if got is None or not all(actor(x) for x in got):
+                gone += z - a
+            else:
+                keep.append((a, z))
+        if gone == extra:
+            got = parse(keep)
+            if got is not None:
+                return got
+        if gone > extra:
+            keep, gone = list(pieces), 0
+        rest = extra - gone
+        small = sorted((z - a, k) for k, (a, z) in enumerate(keep) if z - a <= 16)
         for count in range(1, min(len(small), 6) + 1):
             for drop in itertools.combinations(small, count):
-                if sum(sz for sz, _ in drop) != extra:
+                if sum(sz for sz, _ in drop) != rest:
                     continue
-                gone = {k for _, k in drop}
-                got = parse([pc for k, pc in enumerate(pieces) if k not in gone])
+                out = {k for _, k in drop}
+                got = parse([pc for k, pc in enumerate(keep) if k not in out])
                 if got is not None:
                     return got
         return None
