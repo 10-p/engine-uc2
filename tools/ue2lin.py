@@ -1077,9 +1077,52 @@ def terraininfo_end(d, at, end, prof):
         return None
 
 
+def polys_end(d, at, end, prof):
+    """UPolys::Serialize after the tags at d[at]: the count twice, then each FPoly (vertex count, Base, Normal,
+    TextureU, TextureV, the vertices, PolyFlags, Actor, Material, ItemName, iLink, iBrushPoly, LightMapScale). Its
+    end, or None."""
+    try:
+        r = Reader(d, at, end)
+        n, m = struct.unpack('<2i', r.take(8))
+        if n != m or not 0 <= n < 1 << 20:
+            return None
+        for _ in range(n):
+            nv = r.index()
+            if not 3 <= nv <= 16:
+                return None
+            r.take(48 + 12 * nv + 4)
+            prof.read_index(r)
+            prof.read_index(r)
+            r.index()
+            r.index()
+            r.index()
+            r.take(4)
+        return r.p
+    except FormatError:
+        return None
+
+
+def convexvolume_end(d, at, end, prof):
+    """UConvexVolume::Serialize after the tags at d[at]: UPrimitive's box and sphere, Faces (a plane and its
+    vertices), Edges (four i32 each), the BoundingBox. Its end, or None."""
+    if not primitive_ok(d, at, end):
+        return None
+    try:
+        r = Reader(d, at + 41, end)
+        for _ in range(r.index()):
+            r.take(16)
+            r.take(12 * r.index())
+        r.take(16 * r.index())
+        r.take(25)
+        return r.p
+    except FormatError:
+        return None
+
+
 # Native classes whose data a walker checks to its exact end: (data, start after the tags, limit, profile) -> end.
 NATIVE_ENDS = {'StaticMeshInstance': staticmeshinstance_end, 'KMeshProps': kmeshprops_end,
-               'TerrainSector': terrainsector_end, 'TerrainInfo': terraininfo_end}
+               'TerrainSector': terrainsector_end, 'TerrainInfo': terraininfo_end, 'Polys': polys_end,
+               'ConvexVolume': convexvolume_end}
 
 
 def primitive_ok(d, at, end):
@@ -1159,6 +1202,7 @@ class Replay:
         self.passed = []        # queued exports found nowhere the queue said
         self.trace = []         # (position, package, export, how it was found: its place in the queue, or not)
         self.run_end = None     # where the last run of known reads ended
+        self.lit = set()        # (package id, export) of the Models with light maps: the levels' own
         self.paths = {}         # ReachSpec export -> the NavigationPoint whose PathList holds it
         self.path_order = {}    # NavigationPoint export -> its PathList
         self.settled = 0        # ReachSpecs given to another export by settle_paths()
@@ -1226,6 +1270,8 @@ class Replay:
             q, ref = model_polys_ref(d, p + head, min(self.end, p + e.size), pkg.profile)
         except FormatError:
             return None
+        # only a level's own Model has light maps, the walk stops before them (False)
+        lit = False if (id(sp), i) in self.lit else -1
         j = ref - 1
         # a Model's Polys is its own: one another Model loaded says this is not where the Model starts
         if ref > len(pkg.exports) or ref > 0 and (pkg.export_class(j) != 'Polys' or j in sp.cuts):
@@ -1237,11 +1283,11 @@ class Replay:
             if polys is None or polys.taken != pe.size or q + pe.size + rest > self.end:
                 return None
             data = d[p:q] + d[q + pe.size:q + pe.size + rest]
-            if model_tail_end(data, q - p, len(data), pkg.profile) not in (len(data), False):
+            if model_tail_end(data, q - p, len(data), pkg.profile) not in (len(data), lit):
                 return None
             self.take(sp, j, polys)
             return Cut(data, [], e.size + pe.size, 0)
-        if p + e.size > self.end or model_tail_end(d, q, p + e.size, pkg.profile) not in (p + e.size, False):
+        if p + e.size > self.end or model_tail_end(d, q, p + e.size, pkg.profile) not in (p + e.size, lit):
             return None
         return Cut(d[p:p + e.size], [], e.size, 0)
 
@@ -1266,8 +1312,25 @@ class Replay:
             self._heads_at, self._heads = p, {}
         key = (id(sp), flags & ue2fmt.RF_HasStack)
         if key not in self._heads:
-            self._heads[key] = uc2xpkg.check_object_head(self.d, flags, sp.pkg, p, self.end - p)
+            head = uc2xpkg.check_object_head(self.d, flags, sp.pkg, p, self.end - p)
+            if head is not None and flags & ue2fmt.RF_HasStack and not self.frame_ok(sp.pkg, p):
+                head = None
+            self._heads[key] = head
         return self._heads[key]
+
+    def frame_ok(self, pkg, p):
+        """Whether the state frame at p names a class or a state as the code it runs (Node) and as its state
+        (StateNode)."""
+        try:
+            r = Reader(self.d, p, self.end)
+            for _ in range(2):
+                ref = pkg.profile.read_index(r)
+                if ref == 0 or not -len(pkg.imports) <= ref <= len(pkg.exports) or \
+                        pkg.ref_class(ref) not in ('Class', 'State'):
+                    return False
+        except FormatError:
+            return False
+        return True
 
     def _starts_like(self, sp, i, p):
         """Whether export i's state frame and first two tags parse at p (remembered for the position)."""
@@ -1621,7 +1684,9 @@ class Replay:
                         for j in order:
                             self.paths.setdefault(j, i)
             if cls == 'Level':
-                refs += level_refs(pkg, c.data, e.flags)[0]
+                got, model = level_refs(pkg, c.data, e.flags)
+                refs += got
+                self.lit.add((id(sp), model - 1))
             elif cls == 'TerrainInfo':
                 # ATerrainInfo::Serialize: Sectors first
                 r = Reader(c.data, end)
