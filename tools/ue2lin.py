@@ -1054,9 +1054,32 @@ def terrainsector_end(d, at, end, prof):
         return None
 
 
+def terraininfo_end(d, at, end, prof):
+    """ATerrainInfo::Serialize after the tags at d[at]: Sectors, Vertices (12 bytes each), SectorsX, SectorsY,
+    FaceNormals (24 bytes), ToWorld and ToHeightmap (FCoords, 48 bytes each), HeightmapX, HeightmapY, VertexColors
+    (4 bytes). Its end, or None."""
+    try:
+        r = Reader(d, at, end)
+        for _ in range(r.index()):
+            prof.read_index(r)
+        r.take(12 * r.index())
+        sx, sy = struct.unpack('<2i', r.take(8))
+        if not (0 <= sx <= 256 and 0 <= sy <= 256):
+            return None
+        r.take(24 * r.index())
+        r.take(96)
+        hx, hy = struct.unpack('<2i', r.take(8))
+        if not (0 <= hx <= 8192 and 0 <= hy <= 8192):
+            return None
+        r.take(4 * r.index())
+        return r.p
+    except FormatError:
+        return None
+
+
 # Native classes whose data a walker checks to its exact end: (data, start after the tags, limit, profile) -> end.
 NATIVE_ENDS = {'StaticMeshInstance': staticmeshinstance_end, 'KMeshProps': kmeshprops_end,
-               'TerrainSector': terrainsector_end}
+               'TerrainSector': terrainsector_end, 'TerrainInfo': terraininfo_end}
 
 
 def primitive_ok(d, at, end):
