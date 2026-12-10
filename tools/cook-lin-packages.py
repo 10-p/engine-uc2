@@ -72,9 +72,9 @@ def _job(args):
         return path, None, '%s: %s' % (type(ex).__name__, ex), time.time() - t
     rp = res.replay
     how = {'front': 0, 'later in the queue': 0, 'passed by the queue': 0, 'by their data': 0}
-    for t in rp.trace:
-        how['front' if t[3] == 0 else 'later in the queue' if isinstance(t[3], int) else
-            'passed by the queue' if t[3] == 'passed' else 'by their data'] += 1
+    for step in rp.trace:
+        how['front' if step[3] == 0 else 'later in the queue' if isinstance(step[3], int) else
+            'passed by the queue' if step[3] == 'passed' else 'by their data'] += 1
     pkgs = {sp.name: sp.pkg for sp in rp.packages}
     missing = {}
     for name, i in rp.missing:
@@ -82,9 +82,9 @@ def _job(args):
         missing[key] = missing.get(key, 0) + 1
     out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
            'unexplained': sum(b - a for a, b in rp.unexplained), 'how': how, 'settled': rp.settled,
-           'missing': missing, 'packages': {}}
+           'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'packages': {}}
     for name, sp in res.packages.items():
-        cuts = {i: (c.data, list(c.lazy), c.skipped) for i, c in sp.cuts.items()}
+        cuts = {i: (c.data, list(c.lazy), c.skipped, list(c.gaps)) for i, c in sp.cuts.items()}
         out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
     return path, out, None, time.time() - t
 
@@ -115,6 +115,31 @@ def build(name, tabs, cuts):
             e.data, e.lazy = got[0], tuple(got[1])
         pkg.exports.append(e)
     return pkg
+
+
+def merge_mips(pkg, i, a, b):
+    """One texture cut from two streams that drew different mips of it: the mips either has (the ones both have
+    must be the same bytes), or None when they are not two views of one texture."""
+    e = pkg.exports[i]
+    if pkg.export_class(i) not in ue2lin.TEXTURES:
+        return None
+    try:
+        head = ue2fmt.tags_end(pkg, a[0], e.flags)
+        if a[0][:head] != b[0][:head]:
+            return None
+        ma, mb = ue2lin.texture_mips(a[0], head), ue2lin.texture_mips(b[0], head)
+    except ue2fmt.FormatError:
+        return None
+    if len(ma) != len(mb):
+        return None
+    mips = []
+    for (pa, sa), (pb, sb) in zip(ma, mb):
+        if sa != sb or pa and pb and pa != pb:
+            return None
+        mips.append((pa or pb, sa))
+    data, lazy = ue2lin.texture_data(a[0], head, mips)
+    gaps = [(k, gap) for k, gap in a[3] if not mips[k][0]]
+    return data, lazy, sum(gap for _, gap in gaps), gaps
 
 
 def path_check(pkg):
@@ -202,9 +227,9 @@ def main():
     for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
         out = results[path]
         line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d not explained; exports found %s; '
-                '%d ReachSpecs given to the PathList their Start names' % (
+                '%d ReachSpecs given to the PathList their Start names; %d texture mips read later found, %d not' % (
                     os.path.basename(path), out['url'], out['recorded'], out['known'], out['unexplained'],
-                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled']))
+                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled'], *out['mips']))
         report.append(line)
         if out['missing']:
             report.append('    queued by the loader and not found: %s' % ', '.join(
@@ -220,7 +245,13 @@ def main():
                 if have is None:
                     m['cuts'][i] = cut
                 elif have[0] != cut[0]:
-                    m['conflicts'].append('%s: export %d differs' % (os.path.basename(path), i))
+                    if 'pkg' not in m:
+                        m['pkg'] = build(name, m['tables'], {})
+                    both = merge_mips(m['pkg'], i, have, cut)
+                    if both is None:
+                        m['conflicts'].append('%s: export %d differs' % (os.path.basename(path), i))
+                    else:
+                        m['cuts'][i] = both
             report.append('    %s: %d exports' % (name, len(got['cuts'])))
     written = 0
     for name in sorted(merged):

@@ -256,8 +256,10 @@ class ProfileUT(Profile):
 
     def __init__(self, version, licensee):
         Profile.__init__(self, version, licensee)
-        # Unreal Championship's engine (version 119 from licensee 28) writes i16 name lengths
+        # Unreal Championship's engine (version 119 from licensee 28) writes i16 name lengths, a 16-bit ArrayDim
+        # in its properties, and struct values binary (UStruct::SerializeBin) inside tags
         self.short_names = version == 119 and licensee >= 28
+        self.binary_structs = self.short_names
 
     def read_index(self, r):
         return r.index()

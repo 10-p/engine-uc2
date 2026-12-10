@@ -176,10 +176,24 @@ class Types:
     BINARY = {'vector': 12, 'rotator': 12, 'color': 4}     # structs serialised as binary inside tags
     SIZES = {'ByteProperty': 1, 'IntProperty': 4, 'FloatProperty': 4}
 
+    PROPERTIES = {'ByteProperty', 'IntProperty', 'BoolProperty', 'FloatProperty', 'ObjectProperty',
+                  'ClassProperty', 'NameProperty', 'StrProperty', 'StructProperty', 'ArrayProperty',
+                  'FixedArrayProperty', 'DelegateProperty', 'MapProperty', 'PointerProperty'}
+    SKIPPED = 0x1000 | 0x2000   # CPF_Native, CPF_Transient: not in a package's data (ShouldSerializeValue)
+
     def __init__(self):
         self.supers = {}        # class name (lower case) -> super class name (lower case)
         self.arrays = {}        # (owner name, property name) lower case -> (inner kind, struct name or None)
         self.props = {}         # class name (lower case) -> its own properties' names (lower case)
+        # binary struct values: 'outer.struct' (lower case) -> (super struct or None, [field]) and
+        # (class, property) lower case -> field; a field is (kind, ArrayDim, flags, struct, inner field, count)
+        self.structs = {}
+        self.fields = {}
+        # UStaticMesh's properties are made in C++ (StaticConstructor; AddCppProperty puts each first)
+        self.structs['staticmesh.staticmeshmaterial'] = (None, [('BoolProperty', 1, 0, None, None, 0),
+                                                                ('ObjectProperty', 1, 0, None, None, 0)])
+        self.fields[('staticmesh', 'materials')] = (
+            'ArrayProperty', 1, 0, None, ('StructProperty', 1, 0, 'staticmesh.staticmeshmaterial', None, 0), 0)
 
     def add(self, pkg):
         exports = pkg.exports
@@ -202,6 +216,129 @@ class Types:
                     struct_name = self._struct_of(pkg, j)
                 owner = pkg.name(exports[e.pkg - 1].name).lower()
                 self.arrays[(owner, pkg.name(e.name).lower())] = (kind, struct_name)
+        if getattr(pkg.profile, 'binary_structs', False):
+            self._layouts(pkg)
+
+    @staticmethod
+    def _key(pkg, ref):
+        """'outer.name' (lower case) of a struct reference."""
+        return '.'.join(pkg.ref_path(ref).lower().split('.')[-2:])
+
+    def _layouts(self, pkg):
+        """The serialised fields of the package's structs and class properties, for walking binary struct
+        values: UField (super, next), UStruct (script text, children), UProperty (ArrayDim, flags, category,
+        RepOffset with CPF_Net, comment with CPF_CommentString) and the property's own references."""
+        prof = pkg.profile
+        exports = pkg.exports
+
+        def ufield(j):
+            e = exports[j]
+            r = Reader(e.data, uc2xpkg.object_head_end(e.data, e.flags, pkg))
+            sup = prof.read_index(r)
+            return r, sup, prof.read_index(r)
+
+        def field(j, depth=0):
+            kind = pkg.export_class(j)
+            r, _, nxt = ufield(j)
+            dim = r.u16() if prof.short_names else r.i32()
+            flags = r.u32() & 0x7FFFFFFF
+            r.index()
+            if flags & 0x20:
+                r.u16()
+            if flags & 0x02000000:
+                n = r.index()
+                r.take(n if n >= 0 else -2 * n)
+            struct_key = inner = None
+            count = 0
+            if kind == 'StructProperty':
+                struct_key = self._key(pkg, prof.read_index(r))
+            elif kind in ('ArrayProperty', 'FixedArrayProperty'):
+                ref = prof.read_index(r)
+                if not 0 < ref <= len(exports) or depth > 4:
+                    raise FormatError('array property without its inner property')
+                inner = field(ref - 1, depth + 1)[0]
+                if kind == 'FixedArrayProperty':
+                    count = r.i32()
+            return (kind, dim, flags, struct_key, inner, count), nxt
+
+        for j, e in enumerate(exports):
+            cls = pkg.export_class(j)
+            try:
+                if cls in self.PROPERTIES and e.pkg > 0 and pkg.export_class(e.pkg - 1) == 'Class':
+                    owner = pkg.name(exports[e.pkg - 1].name).lower()
+                    self.fields[(owner, pkg.name(e.name).lower())] = field(j)[0]
+                elif cls == 'Struct':
+                    r, sup, _ = ufield(j)
+                    prof.read_index(r)
+                    c = prof.read_index(r)
+                    out = []
+                    for _ in range(4096):
+                        if not 0 < c <= len(exports):
+                            break
+                        if pkg.export_class(c - 1) in self.PROPERTIES:
+                            f, c = field(c - 1)
+                            out.append(f)
+                        else:
+                            c = ufield(c - 1)[2]
+                    self.structs[self._key(pkg, j + 1)] = (self._key(pkg, sup) if sup else None, out)
+            except (FormatError, IndexError, struct.error):
+                continue
+
+    def field(self, cls, prop):
+        """The field of property prop (lower case) of class cls or its supers, or None."""
+        for _ in range(64):
+            if cls is None:
+                return None
+            got = self.fields.get((cls, prop))
+            if got is not None:
+                return got
+            cls = self.supers.get(cls)
+        return None
+
+    def walk_struct(self, key, r, prof, out, depth=0):
+        """A binary struct value (UStruct::SerializeBin: its own fields along Children, then its super's) read
+        from r; the object references in it appended to out. FormatError when the layout is not known."""
+        if depth > 8:
+            raise FormatError('structs nested too deep')
+        for _ in range(16):
+            if key is None:
+                return
+            got = self.structs.get(key)
+            if got is None:
+                raise FormatError('struct %s not known' % key)
+            key, fields = got
+            for f in fields:
+                if f[2] & self.SKIPPED:
+                    continue
+                for _ in range(f[1]):
+                    self.walk_item(f, r, prof, out, depth)
+
+    def walk_item(self, f, r, prof, out, depth):
+        kind = f[0]
+        if kind in ('ByteProperty', 'BoolProperty'):
+            r.take(1)
+        elif kind in ('IntProperty', 'FloatProperty', 'PointerProperty'):
+            r.take(4)
+        elif kind == 'NameProperty':
+            r.index()
+        elif kind == 'StrProperty':
+            n = r.index()
+            r.take(n if n >= 0 else -2 * n)
+        elif kind in ('ObjectProperty', 'ClassProperty'):
+            out.append(prof.read_index(r))
+        elif kind == 'DelegateProperty':
+            out.append(prof.read_index(r))
+            r.index()
+        elif kind == 'StructProperty':
+            self.walk_struct(f[3], r, prof, out, depth + 1)
+        elif kind == 'ArrayProperty':
+            for _ in range(r.index()):
+                self.walk_item(f[4], r, prof, out, depth)
+        elif kind == 'FixedArrayProperty':
+            for _ in range(f[5]):
+                self.walk_item(f[4], r, prof, out, depth)
+        else:
+            raise FormatError('%s in a binary struct' % kind)
 
     @staticmethod
     def _struct_of(pkg, j):
@@ -248,10 +385,12 @@ class Types:
 
 def tag_refs(pkg, types, cls, data, pos, end, out):
     """The object references among the tags at data[pos:end] of an object of class cls, in reading order, appended
-    to out: object properties and arrays of objects (struct values, binary in this format, are not read). Returns
-    the end of the tags."""
+    to out: object properties, arrays of objects, and the references in binary struct values (and arrays of
+    them) whose layout the script packages give and whose walk ends at the tag's end. Returns the end of the
+    tags."""
     prof = pkg.profile
     none = pkg.none_index()
+    binary = getattr(prof, 'binary_structs', False) and types is not None
     r = Reader(data, pos, end)
     while True:
         t = prof.tag(r, pkg, none)
@@ -263,6 +402,23 @@ def tag_refs(pkg, types, cls, data, pos, end, out):
         r.take(t.size)
         if t.type in (ue2fmt.OBJECT, ue2fmt.CLASS):
             out.append(prof.read_index(v))
+        elif binary and t.type in (ue2fmt.STRUCT, ue2fmt.ARRAY) and \
+                types.field(cls, t.name(pkg).lower()) is not None:
+            f = types.field(cls, t.name(pkg).lower())
+            if t.type == ue2fmt.STRUCT and f[0] != 'StructProperty' or \
+                    t.type == ue2fmt.ARRAY and f[0] != 'ArrayProperty' or \
+                    f[0] == 'StructProperty' and f[3] in ('object.vector', 'object.rotator', 'object.color'):
+                continue
+            got = []
+            try:
+                if f[0] == 'StructProperty':
+                    types.walk_struct(f[3], v, prof, got)
+                else:
+                    types.walk_item(f, v, prof, got, 0)
+            except FormatError:
+                continue
+            if v.p == t.end:
+                out.extend(got)
         elif t.type == ue2fmt.ARRAY and types is not None:
             # struct values are binary (UStruct::SerializeBin): arrays of them are passed over, like struct tags
             kind = types.array(cls, t.name(pkg).lower())
@@ -605,6 +761,7 @@ class Cut:
 
     def __init__(self, data, lazy, taken, skipped, refs=()):
         self.data, self.lazy, self.taken, self.skipped, self.refs = data, lazy, taken, skipped, refs
+        self.gaps = []          # (mip, bytes) of a texture's mips the stream skipped at that point
 
 
 def lazy_texture(d, p, head, e):
@@ -624,6 +781,7 @@ def lazy_texture(d, p, head, e):
             r = Reader(d, mips_at)
             out = bytearray(d[p:mips_at])
             lazy = []
+            gaps = []
             skipped = 0
             ok = True
             for k in range(n):
@@ -637,6 +795,7 @@ def lazy_texture(d, p, head, e):
                         ok = False
                         break
                     skipped += v - orig_after
+                    gaps.append((k, v - orig_after))
                     out += b'\0\0\0\0\0'
                 else:
                     cnt_at = r.p
@@ -648,10 +807,36 @@ def lazy_texture(d, p, head, e):
                 struct.pack_into('<i', out, at, len(out))
                 out += r.take(10)
             if ok and (r.p - p) + skipped == e.size:
-                return Cut(bytes(out), lazy, r.p - p, skipped)
+                c = Cut(bytes(out), lazy, r.p - p, skipped)
+                c.gaps = gaps
+                return c
         except FormatError:
             continue
     return None
+
+
+def texture_mips(data, head):
+    """[(pixels, the 10 bytes of sizes)] of a texture's data as cut (its tags end at head)."""
+    r = Reader(data, head)
+    out = []
+    for _ in range(r.index()):
+        r.i32()
+        pixels = r.take(r.index())
+        out.append((pixels, r.take(10)))
+    return out
+
+
+def texture_data(data, head, mips):
+    """A texture's data from its tags and these mips, each SeekPos relative to the export: (data, lazy positions)."""
+    out = bytearray(data[:head])
+    out += pack_index(len(mips))
+    lazy = []
+    for pixels, sizes in mips:
+        at = len(out)
+        lazy.append(at)
+        body = pack_index(len(pixels)) + pixels
+        out += struct.pack('<i', at + 4 + len(body)) + body + sizes
+    return bytes(out), lazy
 
 
 def staticmesh_layout(d, at, end, prof):
@@ -814,8 +999,34 @@ def kmeshprops_end(d, at, end, prof):
         return None
 
 
+def terrainsector_end(d, at, end, prof):
+    """UTerrainSector::Serialize after the tags at d[at]: the TerrainInfo, QuadsX, QuadsY, OffsetX, OffsetY, the
+    BoundingBox, the LightInfos (light actor, visibility bytes). Its end, or None when the numbers are not a
+    sector's."""
+    try:
+        r = Reader(d, at, end)
+        if prof.read_index(r) <= 0:
+            return None
+        qx, qy, ox, oy = struct.unpack('<4i', r.take(16))
+        if not (0 < qx <= 256 and 0 < qy <= 256 and 0 <= ox < 4096 and 0 <= oy < 4096):
+            return None
+        box = struct.unpack('<6f', r.take(24))
+        if r.u8() > 1 or not all(abs(v) < 1e7 for v in box):
+            return None
+        n = r.index()
+        if not 0 <= n < 4096:
+            return None
+        for _ in range(n):
+            prof.read_index(r)
+            r.take(r.index())
+        return r.p
+    except FormatError:
+        return None
+
+
 # Native classes whose data a walker checks to its exact end: (data, start after the tags, limit, profile) -> end.
-NATIVE_ENDS = {'StaticMeshInstance': staticmeshinstance_end, 'KMeshProps': kmeshprops_end}
+NATIVE_ENDS = {'StaticMeshInstance': staticmeshinstance_end, 'KMeshProps': kmeshprops_end,
+               'TerrainSector': terrainsector_end}
 
 
 def primitive_ok(d, at, end):
@@ -894,9 +1105,11 @@ class Replay:
         self.pending = []       # (StreamPackage, export index) the loader created and has not loaded yet
         self.passed = []        # queued exports found nowhere the queue said
         self.trace = []         # (position, package, export, how it was found: its place in the queue, or not)
+        self.run_end = None     # where the last run of known reads ended
         self.paths = {}         # ReachSpec export -> the NavigationPoint whose PathList holds it
         self.path_order = {}    # NavigationPoint export -> its PathList
         self.settled = 0        # ReachSpecs given to another export by settle_paths()
+        self.lazy_found = self.lazy_missing = 0  # texture mips read on their own, found and not (lazy_loads)
         self.recognised = []    # (package name, export index) found by their data, not by the queue
         self.unexplained = []
         self.ambiguous = []
@@ -961,7 +1174,9 @@ class Replay:
         except FormatError:
             return None
         j = ref - 1
-        if 0 < ref <= len(pkg.exports) and j not in sp.cuts and pkg.exports[j].runtime() and pkg.exports[j].size:
+        if ref > len(pkg.exports) or ref > 0 and pkg.export_class(j) != 'Polys':
+            return None
+        if 0 < ref and j not in sp.cuts and pkg.exports[j].runtime() and pkg.exports[j].size:
             pe = pkg.exports[j]
             polys = self.cut(sp, j, q, nested=True)
             rest = e.size - (q - p)
@@ -1101,6 +1316,7 @@ class Replay:
                 continue
             saved = self.matcher.state()
             pieces = []
+            eaten = []          # known runs, which can be actor references by chance
             y = refs_at
             loose = refs_at
             while y < x:
@@ -1108,12 +1324,13 @@ class Replay:
                 if q > y:
                     if y > loose:
                         pieces.append((loose, y))
+                    eaten.append((y, min(q, x)))
                     y = loose = min(q, x)
                 else:
                     y += 1
             if x > loose:
                 pieces.append((loose, x))
-            refs = self._actor_list(pkg, d, pieces, n, sum(z - a for a, z in pieces) - want)
+            refs = self._actor_list(pkg, d, pieces, n, want, eaten)
             if refs is None:
                 self.matcher.restore(saved)
                 continue
@@ -1131,23 +1348,27 @@ class Replay:
                 return False
         return False
 
-    def _actor_list(self, pkg, d, pieces, n, extra):
-        """The actor list's bytes from the pieces of its span the matcher left, without extra bytes of other reads:
-        a piece of the list is whole compact references to actors (a nested load comes between two of them), so
-        the pieces that are not are dropped first, then the smallest ones, until n distinct actors (or None) remain
-        in exactly the bytes wanted. None when no choice fits."""
-        if extra < 0:
-            return None
+    def _actor_list(self, pkg, d, pieces, n, want, eaten=()):
+        """The actor list's bytes (want of them, n references) from the pieces of its span the matcher left.
+        The list names actors once each (those the Xbox does not load too) or None; a class load follows the
+        actor whose creation needed it, so a piece of the list is whole compact references, and one a load
+        follows ends with an actor. Pieces that keep to that are the list's; of the others (reads the matcher
+        did not explain, around references) the longest run of references to actors no other piece names is;
+        when bytes are still wanted, a known run that is references to actors no piece names is the list's (a
+        chance match). None when no choice gives n distinct references in want bytes."""
+        prof = pkg.profile
 
-        def refs_of(a, z):
+        def tokens(a, z):
             r = Reader(d, a, z)
             out = []
             try:
                 while r.p < z:
-                    out.append(pkg.profile.read_index(r))
+                    at = r.p
+                    x = prof.read_index(r)
+                    out.append((at, r.p, x))
             except FormatError:
-                return None
-            return out
+                return out, False
+            return out, True
 
         def actor(x):
             if x == 0:
@@ -1157,41 +1378,123 @@ class Replay:
             cls = pkg.export_class(x - 1).lower()
             return cls not in self.known.types.supers or self.is_a(cls, 'actor')
 
-        def parse(keep):
+        actors = {k + 1 for k in range(len(pkg.exports)) if self.is_a(pkg.export_class(k).lower(), 'actor')}
+
+        def fits(segs):
             refs = []
-            for a, z in keep:
-                got = refs_of(a, z)
-                if got is None:
+            for a, z in segs:
+                got, whole = tokens(a, z)
+                if not whole:
                     return None
-                refs += got
+                refs += [x for _, _, x in got]
             real = [x for x in refs if x]
-            if len(refs) != n or len(set(real)) != len(real) or not all(actor(x) for x in real):
+            if len(refs) != n or sum(z - a for a, z in segs) != want or len(set(real)) != len(real) or \
+                    not all(actor(x) for x in real):
                 return None
-            return b''.join(d[a:z] for a, z in keep)
-        if extra == 0:
-            return parse(pieces)
-        # pieces that are not whole references to actors are other reads
-        keep, gone = [], 0
-        for a, z in pieces:
-            got = refs_of(a, z)
-            if got is None or not all(actor(x) for x in got):
-                gone += z - a
-            else:
-                keep.append((a, z))
-        if gone == extra:
-            got = parse(keep)
+            return b''.join(d[a:z] for a, z in sorted(segs))
+        if sum(z - a for a, z in pieces) == want:
+            got = fits(pieces)
             if got is not None:
                 return got
-        if gone > extra:
-            keep, gone = list(pieces), 0
-        rest = extra - gone
-        small = sorted((z - a, k) for k, (a, z) in enumerate(keep) if z - a <= 16)
-        for count in range(1, min(len(small), 6) + 1):
-            for drop in itertools.combinations(small, count):
-                if sum(sz for sz, _ in drop) != rest:
+        if sum(z - a for a, z in pieces) > 4 * want + 4096:
+            return None
+        # whole pieces of references, the first one (it starts with the LevelInfo) and the larger ones first
+        parsed = []
+        for k, (a, z) in enumerate(pieces):
+            got, whole = tokens(a, z)
+            refs = [x for _, _, x in got]
+            ok = whole and refs and all(actor(x) for x in refs) and (k == len(pieces) - 1 or refs[-1] != 0)
+            parsed.append((ok, got))
+        named = set()
+        kept = []
+        dirty = []
+        for k in sorted(range(len(pieces)), key=lambda k: (k != 0, -(pieces[k][1] - pieces[k][0]))):
+            ok, got = parsed[k]
+            real = [x for _, _, x in got if x]
+            if ok and not named & set(real) and len(set(real)) == len(real):
+                kept.append(pieces[k])
+                named |= set(real)
+            elif not ok:
+                dirty.append(pieces[k])
+        # the longest run of references to unnamed actors in each other piece
+        for a, z in sorted(dirty, key=lambda pc: pc[0]):
+            best = None
+            s = a
+            bounds = set()
+            while s < z:
+                if s in bounds:
+                    s += 1
                     continue
-                out = {k for _, k in drop}
-                got = parse([pc for k, pc in enumerate(keep) if k not in out])
+                r = Reader(d, s, z)
+                seen = set()
+                score = 0
+                end = s
+                try:
+                    while r.p < z:
+                        at = r.p
+                        x = prof.read_index(r)
+                        if x and (x not in actors or x in named or x in seen):
+                            break
+                        if x:
+                            seen.add(x)
+                            score += 1
+                        bounds.add(at)
+                        end = r.p
+                except FormatError:
+                    pass
+                if score >= 2 and (best is None or score > best[0]):
+                    best = (score, s, end, seen)
+                s += 1
+            if best is not None:
+                kept.append((best[1], best[2]))
+                named |= best[3]
+        for a, z in eaten if sum(z - a for a, z in kept) < want else ():
+            got, whole = tokens(a, z)
+            real = [x for _, _, x in got if x]
+            if whole and real and all(x in actors and x not in named for x in real) and \
+                    len(set(real)) == len(real):
+                kept.append((a, z))
+                named |= set(real)
+        kept.sort()
+        got = fits(kept)
+        if got is not None:
+            return got
+        # the None references at the ends of runs are the uncertain ones: take some away or add some
+        count = sum(len(tokens(a, z)[0]) for a, z in kept)
+        short = n - count
+        if short != want - sum(z - a for a, z in kept):
+            return None
+        if short < 0:
+            ends = []
+            for k, (a, z) in enumerate(kept):
+                if k and d[a] == 0:
+                    ends.append((k, 'head'))
+                if k < len(kept) - 1 and d[z - 1] == 0:
+                    ends.append((k, 'tail'))
+            for drop in itertools.combinations(ends, -short) if -short <= 6 else ():
+                segs = list(kept)
+                for k, side in drop:
+                    a, z = segs[k]
+                    segs[k] = (a + 1, z) if side == 'head' else (a, z - 1)
+                got = fits([sg for sg in segs if sg[1] > sg[0]])
+                if got is not None:
+                    return got
+        elif short > 0:
+            taken = set()
+            for a, z in kept:
+                taken.update(range(a, z))
+            ends = []
+            for k, (a, z) in enumerate(kept):
+                if k and d[a - 1] == 0 and a - 1 not in taken:
+                    ends.append((k, 'head'))
+                if d[z] == 0 and z not in taken and z < pieces[-1][1]:
+                    ends.append((k, 'tail'))
+            for add in itertools.combinations(ends, short) if short <= 6 else ():
+                segs = list(kept)
+                for k, side in add:
+                    a, z = segs[k]
+                    segs[k] = (a - 1, z) if side == 'head' else (a, z + 1)
+                got = fits(segs)
                 if got is not None:
                     return got
         return None
@@ -1280,14 +1583,17 @@ class Replay:
                 loose = self._settle(loose, p)
                 p = h.end
                 continue
-            if self.matcher.long_run(p):
-                q = self.matcher.consume(p, self.end)
-                if q > p:
-                    loose = self._settle(loose, p)
-                    p = q
-                    continue
             found = None
-            for k, (sp, i) in enumerate(self.pending[:self.PENDING]):
+            if self.matcher.long_run(p):
+                # a texture or static mesh whose first bytes are those of a known one is still the queue's
+                found = self._checked_start(p)
+                if found is None:
+                    q = self.matcher.consume(p, self.end)
+                    if q > p:
+                        loose = self._settle(loose, p)
+                        p = self.run_end = q
+                        continue
+            for k, (sp, i) in enumerate(self.pending[:self.PENDING] if found is None else ()):
                 if sp.header.start > p:
                     continue        # no export data before its package's linker read the tables
                 c = self.cut(sp, i, p)
@@ -1303,11 +1609,13 @@ class Replay:
                         if c is not None and self.strong(sp, i, c):
                             found = (sp, i, c)
                             break
+            if found is None and p == self.run_end:
+                found = self._front_before(p)
             if found is None:
                 q = self.matcher.consume(p, self.end)
                 if q > p:
                     loose = self._settle(loose, p)
-                    p = q
+                    p = self.run_end = q
                     continue
                 # an export the queue does not name starts where something else ended, not inside other reads
                 if loose is None or p - loose < self.NEAR:
@@ -1317,7 +1625,7 @@ class Replay:
                     loose = p
                 p += 1
                 continue
-            sp, i, c = self.reidentify(*found)
+            sp, i, c, p = self.reidentify(*found[:3]) + (found[3] if len(found) > 3 else p,)
             loose = self._settle(loose, p)
             self.trace.append((p, sp.name, i, self.pending.index((sp, i)) if (sp, i) in self.pending else
                                'passed' if (sp, i) in self.passed else 'recognised'))
@@ -1332,10 +1640,51 @@ class Replay:
                 p = self._level_model(sp, i, p)
         self._settle(loose, self.end)
         self.settle_paths()
+        self.lazy_loads()
         for sp, i in self.passed + self.pending:
             if i not in sp.cuts:
                 self.missing.append((sp.name, i))
         return self
+
+    def _checked_start(self, p):
+        """A queued texture or static mesh (their lazy arrays' SeekPos check where they start) starting at p, or
+        None: (package, export, Cut)."""
+        for sp, i in self.pending[:self.PENDING] + self.passed[-self.PENDING:]:
+            if i in sp.cuts or sp.header.start > p or sp.pkg.export_class(i) not in TEXTURES + ('StaticMesh',):
+                continue
+            c = self.cut(sp, i, p, pieced=False)
+            if c is not None:
+                return sp, i, c
+        return None
+
+    def _front_before(self, q):
+        """At the end q of a known run, where the front of the queue did not start: the front starting up to 3
+        bytes before q (the run's last bytes matched it by chance), when it is a class whose layout is checked
+        (a Model only with the Polys it preloads). (package, export, Cut, start) or None."""
+        if not self.pending:
+            return None
+        sp, i = self.pending[0]
+        e = sp.pkg.exports[i]
+        cls = sp.pkg.export_class(i)
+        if cls not in TEXTURES + ('StaticMesh', 'Model') or sp.header.start > q:
+            return None
+        for back in (1, 2, 3):
+            at = q - back
+            if at < sp.header.end:
+                break
+            if cls == 'Model':
+                head = self.head_at(sp, e.flags, at)
+                try:
+                    _, ref = model_polys_ref(self.d, at + head, min(self.end, at + e.size), sp.pkg.profile)
+                except (FormatError, TypeError):
+                    continue
+                if not 0 < ref <= len(sp.pkg.exports) or ref - 1 in sp.cuts or \
+                        sp.pkg.export_class(ref - 1) != 'Polys':
+                    continue
+            c = self.cut(sp, i, at)
+            if c is not None:
+                return sp, i, c, at
+        return None
 
     def _settle(self, start, end):
         if start is not None and end > start:
@@ -1377,6 +1726,61 @@ class Replay:
             if j not in sp.cuts and pkg.exports[j].size == len(c.data) and pkg.export_class(j) == 'ReachSpec':
                 return sp, j, c
         return sp, i, c
+
+    LAZY_ALONE = 64     # bytes from which a mip read on its own is looked for by its length alone
+
+    def lazy_loads(self):
+        """The mips a texture's data skipped, read later on their own (TLazyArray::Load when the texture is
+        precached or drawn: the compact count, then the bytes): looked for in the bytes nothing explained, by their
+        length, which the SeekPos gave: right after the texture's mip before, or at the start of such bytes; a mip
+        found is put back into its texture."""
+        spans = sorted(self.unexplained)
+        used = []
+        self.lazy_found = self.lazy_missing = 0
+        for sp in self.packages:
+            pkg = sp.pkg
+            for i, c in sp.cuts.items():
+                if not c.gaps:
+                    continue
+                head = ue2fmt.tags_end(pkg, c.data, pkg.exports[i].flags)
+                mips = texture_mips(c.data, head)
+                changed = False
+                after = None        # a texture's mips are read one after the other
+                for k, gap in c.gaps:
+                    got = None
+                    if after is not None:
+                        for clen in range(1, 6):
+                            count = gap - clen
+                            if count >= 0 and self.d[after:after + clen] == pack_index(count) and \
+                                    not any(u <= after < v for u, v in used):
+                                got = (after, clen, count)
+                                break
+                    for clen in range(1, 6) if got is None and gap >= self.LAZY_ALONE else ():
+                        count = gap - clen
+                        if count < 0 or len(pack_index(count)) != clen:
+                            continue
+                        key = pack_index(count)
+                        for a, z in spans:
+                            # a load on its own starts where the read before it ended
+                            if z - a >= gap and self.d[a:a + clen] == key and \
+                                    not any(u <= a < v or a <= u < a + gap for u, v in used):
+                                got = (a, clen, count)
+                                break
+                        if got:
+                            break
+                    if got is None:
+                        self.lazy_missing += 1
+                        continue
+                    at, clen, count = got
+                    after = at + gap
+                    used.append((at, at + gap))
+                    mips[k] = (self.d[at + clen:at + clen + count], mips[k][1])
+                    c.skipped -= gap
+                    self.lazy_found += 1
+                    changed = True
+                if changed:
+                    c.data, c.lazy = texture_data(c.data, head, mips)
+                    c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
 
     def settle_paths(self):
         """Every ReachSpec cut, given to the PathList its Start names: each NavigationPoint's ReachSpecs, in the
