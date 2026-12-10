@@ -936,6 +936,36 @@ def model_polys_ref(d, at, end, prof):
     return r.p, ref
 
 
+def model_tail_end(d, at, end, prof):
+    """Unreal Championship's UModel::Serialize after the Polys reference at d[at]: Bounds (25 bytes each),
+    LeafHulls (4), Leaves (three compact indices, VisibleZones), Lights, RootOutside, Linked, Sections
+    (FBspSection: vertices of 40 bytes, revision, material, node count, flags, light map), then LightMaps. Its end
+    when LightMaps and LightMapTextures are empty, False when they are not (not walked), None when the data is not
+    a Model's."""
+    try:
+        r = Reader(d, at, end)
+        r.take(25 * r.index())
+        r.take(4 * r.index())
+        for _ in range(r.index()):
+            r.index()
+            r.index()
+            r.index()
+            r.take(8)
+        for _ in range(r.index()):
+            prof.read_index(r)
+        r.take(8)
+        for _ in range(r.index()):
+            r.take(40 * r.index())
+            r.i32()
+            prof.read_index(r)
+            r.take(12)
+        if r.index() or r.index():
+            return False
+        return r.p
+    except FormatError:
+        return None
+
+
 def lazy_bytes(data, offset, skip=()):
     """The lazy byte arrays (TLazyArray<BYTE>: light maps, mips, sound data) in an export's data read whole, whose
     data offset in the package file was offset: an i32 SeekPos, then a compact count and that many bytes, the SeekPos
@@ -1183,9 +1213,12 @@ class Replay:
             rest = e.size - (q - p)
             if polys is None or polys.taken != pe.size or q + pe.size + rest > self.end:
                 return None
+            data = d[p:q] + d[q + pe.size:q + pe.size + rest]
+            if model_tail_end(data, q - p, len(data), pkg.profile) not in (len(data), False):
+                return None
             self.take(sp, j, polys)
-            return Cut(d[p:q] + d[q + pe.size:q + pe.size + rest], [], e.size + pe.size, 0)
-        if p + e.size > self.end:
+            return Cut(data, [], e.size + pe.size, 0)
+        if p + e.size > self.end or model_tail_end(d, q, p + e.size, pkg.profile) not in (p + e.size, False):
             return None
         return Cut(d[p:p + e.size], [], e.size, 0)
 
