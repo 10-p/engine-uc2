@@ -1174,7 +1174,8 @@ class Replay:
         except FormatError:
             return None
         j = ref - 1
-        if ref > len(pkg.exports) or ref > 0 and pkg.export_class(j) != 'Polys':
+        # a Model's Polys is its own: one another Model loaded says this is not where the Model starts
+        if ref > len(pkg.exports) or ref > 0 and (pkg.export_class(j) != 'Polys' or j in sp.cuts):
             return None
         if 0 < ref and j not in sp.cuts and pkg.exports[j].runtime() and pkg.exports[j].size:
             pe = pkg.exports[j]
@@ -1658,32 +1659,32 @@ class Replay:
         return None
 
     def _front_before(self, q):
-        """At the end q of a known run, where the front of the queue did not start: the front starting up to 3
-        bytes before q (the run's last bytes matched it by chance), when it is a class whose layout is checked
-        (a Model only with the Polys it preloads). (package, export, Cut, start) or None."""
-        if not self.pending:
-            return None
-        sp, i = self.pending[0]
-        e = sp.pkg.exports[i]
-        cls = sp.pkg.export_class(i)
-        if cls not in TEXTURES + ('StaticMesh', 'Model') or sp.header.start > q:
-            return None
-        for back in (1, 2, 3):
-            at = q - back
-            if at < sp.header.end:
-                break
-            if cls == 'Model':
-                head = self.head_at(sp, e.flags, at)
-                try:
-                    _, ref = model_polys_ref(self.d, at + head, min(self.end, at + e.size), sp.pkg.profile)
-                except (FormatError, TypeError):
-                    continue
-                if not 0 < ref <= len(sp.pkg.exports) or ref - 1 in sp.cuts or \
-                        sp.pkg.export_class(ref - 1) != 'Polys':
-                    continue
-            c = self.cut(sp, i, at)
-            if c is not None:
-                return sp, i, c, at
+        """At the end q of a known run, where nothing the queue holds started: a queued export whose layout is
+        checked (a texture, a static mesh, a Model with the Polys it preloads, a native walked to its end)
+        starting up to 3 bytes before q (the run's last bytes matched it by chance). (package, export, Cut,
+        start) or None."""
+        for sp, i in self.pending[:self.PENDING] + self.passed[-self.PENDING:]:
+            e = sp.pkg.exports[i]
+            cls = sp.pkg.export_class(i)
+            if i in sp.cuts or sp.header.start > q or \
+                    cls not in TEXTURES + ('StaticMesh', 'Model') and cls not in NATIVE_ENDS:
+                continue
+            for back in (1, 2, 3):
+                at = q - back
+                if at < sp.header.end:
+                    break
+                if cls == 'Model':
+                    head = self.head_at(sp, e.flags, at)
+                    try:
+                        _, ref = model_polys_ref(self.d, at + head, min(self.end, at + e.size), sp.pkg.profile)
+                    except (FormatError, TypeError):
+                        continue
+                    if not 0 < ref <= len(sp.pkg.exports) or ref - 1 in sp.cuts or \
+                            sp.pkg.export_class(ref - 1) != 'Polys':
+                        continue
+                c = self.cut(sp, i, at, pieced=False)
+                if c is not None:
+                    return sp, i, c, at
         return None
 
     def _settle(self, start, end):
@@ -1862,8 +1863,14 @@ class Replay:
     NEAR = 64           # how far into bytes nothing explained an export is still looked for by its data
 
     def strong(self, sp, i, c):
-        """Whether a cut is no chance match: long enough, or a class whose layout was checked."""
-        return len(c.data) >= self.STRONG or sp.pkg.export_class(i) in TEXTURES + ('StaticMesh', 'Model', 'Level')
+        """Whether a cut is no chance match: a class whose layout was checked (a Model with the Polys it
+        preloads), or a tags-only export long enough; native data cut by its size alone is not."""
+        cls = sp.pkg.export_class(i)
+        if cls == 'Model':
+            return c.taken > sp.pkg.exports[i].size
+        if cls in TEXTURES + ('StaticMesh', 'Level') or cls in NATIVE_ENDS:
+            return True
+        return cls not in NATIVE and len(c.data) >= self.STRONG
 
     def recognise(self, p):
         """An export at p the queue did not name, by its data: (package, index, Cut) or None."""
