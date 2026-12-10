@@ -998,14 +998,19 @@ def lazy_bytes(data, offset, skip=()):
 
 def staticmeshinstance_end(d, at, end, prof):
     """UStaticMeshInstance::Serialize after the tags at d[at]: the ColorStream (colours, revision), the Lights
-    (light actor, visibility bytes, applied). Its end, or None."""
+    (light actor, visibility bits, one per vertex of the colour stream, applied). Its end, or None."""
     try:
         r = Reader(d, at, end)
-        r.take(4 * r.index())
+        n = r.index()
+        r.take(4 * n)
         r.i32()
         for _ in range(r.index()):
-            prof.read_index(r)
-            r.take(r.index())
+            if prof.read_index(r) <= 0:
+                return None
+            bits = r.index()
+            if bits != (n + 7) // 8:
+                return None
+            r.take(bits)
             r.i32()
         return r.p
     except FormatError:
