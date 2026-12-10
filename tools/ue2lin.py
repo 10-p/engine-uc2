@@ -1080,9 +1080,13 @@ class Replay:
         try:
             r = Reader(d, p + head, self.end)
             n = r.i32()
-            if r.i32() != n or not 0 <= n < 65536:
+            if r.i32() != n or not 0 < n < 65536:
                 return None
+            first = pkg.profile.read_index(Reader(d, r.p, self.end))
         except FormatError:
+            return None
+        # the first actor is the level's LevelInfo
+        if not 0 < first <= len(pkg.exports) or not self.is_a(pkg.export_class(first - 1), 'levelinfo'):
             return None
         refs_at = r.p
         for x in range(refs_at + n, min(self.end - 16, refs_at + 5 * n + (1 << 16))):
@@ -1115,6 +1119,17 @@ class Replay:
                 continue
             return Cut(d[p:refs_at] + refs + d[x:end], [], end - p, 0)
         return None
+
+    def is_a(self, cls, base):
+        """Whether class cls is base or a subclass of it (the script packages' class tree)."""
+        cls = cls.lower()
+        for _ in range(64):
+            if cls == base:
+                return True
+            cls = self.known.types.supers.get(cls)
+            if cls is None:
+                return False
+        return False
 
     def _actor_list(self, pkg, d, pieces, n, extra):
         """The actor list's bytes from the pieces of its span the matcher left, without extra bytes of other reads:
@@ -1261,7 +1276,9 @@ class Replay:
                     loose = self._settle(loose, p)
                     p = q
                     continue
-                found = self.recognise(p)
+                # an export the queue does not name starts where something else ended, not inside other reads
+                if loose is None or p - loose < self.NEAR:
+                    found = self.recognise(p)
             if found is None:
                 if loose is None:
                     loose = p
@@ -1374,6 +1391,7 @@ class Replay:
             self.settled = len(moved)
 
     STRONG = 16         # bytes of tags from which a start found away from the queue's front is taken
+    NEAR = 64           # how far into bytes nothing explained an export is still looked for by its data
 
     def strong(self, sp, i, c):
         """Whether a cut is no chance match: long enough, or a class whose layout was checked."""
