@@ -80,6 +80,7 @@ In the repository the cook is `tools/cook.py`.
 | `--uc2-binary-path <file>` | also copies the game (`uc2.bin` or `uc2.exe`) into `System/`, with the OpenAL library and the settings it runs with: the release's `Default.ini`, `DefUser.ini` and `DefUnrealEd.ini` beside it (a warning when `Default.ini` is not there); every other ini stays the disc's |
 | `--ucc-binary-path <file>` | also copies UCC (`ucc-bin` or `ucc.exe`: the dedicated server and the command-line tools) into `System/` |
 | `--skip audio,movies` | leaves the sound and music, or the movies, out (for a machine without ffmpeg) |
+| `--replay <dir>` | Unreal Championship: an engine replay of one map's stream (below); repeatable |
 | `--xbox-audio` | keeps the disc's own sound banks, which the game plays as they are, instead of converting them |
 | `--jobs <n>` | how many packages, sounds and movies are converted at once (default: half the processors); each one is converted on one processor |
 | `--ask` | checks the tools, then asks for the disc image and the game folder when they are not given (`cook.cmd` without options) |
@@ -186,8 +187,13 @@ disc by its module archive, `System/XBoxGame.umd`.
   (`RawTriangles`) and the mips it never drew; these are written empty. `Maps/xbox-packages.txt` says, per stream
   and per package, what was found and what is missing. A map is part of the game folder only when every object
   the Xbox loaded with it is placed: each of the map's objects with a load flag (all but the editor's brushes,
-  models and polys) and each object of another package its stream queued. A map with one not placed is written to
-  `Held/Maps/` instead, which the game does not read, and the report lists the objects (`HELD BACK`). Three static
+  models and polys) and each object of another package its stream queued, and every texture a terrain reads (its
+  heightmap, alpha, density and scale maps) must hold pixels. A map that fails is written to `Held/Maps/` instead,
+  which the game does not read, and the report lists what it lacks (`HELD BACK`). An engine replay of a map's
+  stream (`--replay <dir>`: the packages the engine wrote while it loaded the stream, each byte at its file offset,
+  and `reads.txt`, one line per read: phase, stream position, archive path, file offset, length) fills in what the
+  cut did not place: an object the replay read whole, or a texture's mips it read, is taken from it, and the report
+  counts per package how many objects it confirmed, corrected and added (`replay` lines). Three static
   mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the four `*-Test` maps
   are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are

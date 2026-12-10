@@ -944,7 +944,8 @@ def copy_archive_disc(args, src, out, log):
     loose = [p for _, files in packs for p in files if os.path.splitext(p)[1].lower() in PACKAGE_FOLDERS]
     cmd = [sys.executable, os.path.join(HERE, 'cook-lin-packages.py'), '--in', src] + \
         [a for d, _ in packs for a in ('--in', d)] + ['--known', expanded] + \
-        [a for p in loose for a in ('--known-file', p)] + ['--out', out.path, '--jobs', str(args.jobs)]
+        [a for p in loose for a in ('--known-file', p)] + ['--out', out.path, '--jobs', str(args.jobs)] + \
+        [a for d in args.replay for a in ('--replay', os.path.abspath(d))]
     run_step(cmd, out.log('packages'),
              lambda l: l.startswith(('FAILED', 'cook-lin-packages')) or 'packages written' in l)
     rebuilt = 0
@@ -958,6 +959,9 @@ def copy_archive_disc(args, src, out, log):
     out.new.add('Maps/xbox-packages.txt')
     say('  %d packages rebuilt from the linear-load streams, %d maps held back in Held/Maps/ (an export the Xbox '
         'loaded is not placed; report: Maps/xbox-packages.txt)' % (rebuilt, len(held)))
+    if args.replay:
+        log.append('engine replays whose reads fill the rebuilt packages: %s' % ', '.join(
+            os.path.basename(os.path.normpath(d)) for d in args.replay))
     log.append('Maps/, StaticMeshes/: %d packages rebuilt from the linear-load streams by cook-lin-packages.py; '
                'Held/Maps/: %d maps held back, not part of the game (report: Maps/xbox-packages.txt)' % (
                    rebuilt, len(held)))
@@ -1300,6 +1304,9 @@ def main():
                                                           'does not run it')
     ap.add_argument('--ucc-binary-path', default='', help='also copy UCC (ucc-bin or ucc.exe) into System/')
     ap.add_argument('--skip', default='', help='comma list of steps to leave out: audio, movies')
+    ap.add_argument('--replay', action='append', default=[],
+                    help="Unreal Championship: an engine replay of one map's stream (its packages and reads.txt), "
+                         'whose reads fill what the stream cut does not place; repeatable')
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument('--check', action='store_true', help='a dry run of the tools and the input\'s checks, write '
                                                          'nothing')

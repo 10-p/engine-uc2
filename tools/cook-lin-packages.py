@@ -6,6 +6,9 @@ Input (read only):
   --in <dir>        a disc folder (System/*.lin) or an add-on folder (*.lin below it); repeatable
   --known <dir>     packages already on the disc, by their archive paths (an expanded module archive); repeatable
   --known-file <f>  one more such package (an add-on's loose package); repeatable
+  --replay <dir>    an engine replay of one stream: the packages the engine wrote as it loaded the stream (each byte at
+                    its file offset) and reads.txt (phase, stream position, archive path, file offset, length per
+                    read); what it read whole (an object, or a texture's mips) replaces or fills the cut; repeatable
 
 Output (--out <game folder>):
   Maps/<Map>.ut2, StaticMeshes/<Pkg>.usx    every package a stream holds that is not a known one, named by the stream's
@@ -13,7 +16,8 @@ Output (--out <game folder>):
   Maps/xbox-packages.txt                     per stream and per package what was found, merged and left out
   Held/Maps/<Map>.ut2                        a map held back: an export the Xbox loaded with it (one of the map's
                                              exports with a load flag, or one its loader queued from another package)
-                                             was not placed; the report lists them. The game does not see this folder.
+                                             was not placed, or a texture its terrains read holds no pixels; the
+                                             report lists them. The game does not see this folder.
 
 Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
 cookprogress.py). A package several streams hold (a static mesh package several maps use) is merged: the tables must
@@ -23,7 +27,7 @@ creates them; arrays the loader skipped (a static mesh's RawTriangles, a texture
 empty. tools/cook.py runs it as one step of an archive disc's cook.
 
   tools/cook-lin-packages.py --in <disc> [--in <add-on>] --known <expanded archive> --out <game folder> [--jobs N]
-                             [--only DM-Antalus,MenuLevel]
+                             [--only DM-Antalus,MenuLevel] [--replay <dir>]...
 """
 
 import argparse
@@ -59,6 +63,33 @@ def _init(known_dirs, known_files):
     _state['known'] = known
 
 
+def terrain_maps(pkg, i, data, types):
+    """The textures a TerrainInfo reads when the terrain is set up: its TerrainMap (the heightmap), each layer's
+    AlphaMap and each decoration layer's DensityMap, ScaleMap and ColorMap; the layers' materials are only drawn.
+    References, in tag order."""
+    prof = pkg.profile
+    out = []
+    try:
+        r = ue2fmt.Reader(data)
+        prof.skip_frame(r, pkg.exports[i].flags)
+        for t in ue2fmt.tags(pkg, data, pkg.exports[i].flags):
+            name = t.name(pkg).lower()
+            v = ue2fmt.Reader(data, t.value_at, t.end)
+            if name == 'terrainmap' and t.type == ue2fmt.OBJECT:
+                out.append(prof.read_index(v))
+            elif name == 'layers' and t.type == ue2fmt.STRUCT:
+                f = types.field('terraininfo', 'layers')
+                out += [ref for _, ref in types.named_refs(f[3], v, prof, ('alphamap',))]
+            elif name == 'decolayers' and t.type == ue2fmt.ARRAY:
+                f = types.field('terraininfo', 'decolayers')
+                for _ in range(v.index()):
+                    out += [ref for _, ref in types.named_refs(f[4][3], v, prof,
+                                                               ('densitymap', 'scalemap', 'colormap'))]
+    except (ue2fmt.FormatError, TypeError, IndexError):
+        pass
+    return out
+
+
 def tables(pkg):
     """A package's tables, for comparing two streams' headers."""
     return (pkg.version, pkg.licensee, pkg.flags, pkg.guid, tuple(pkg.names), tuple(pkg.imports),
@@ -86,11 +117,18 @@ def _job(args):
     for name, i in rp.missing:
         key = '%s %s' % (name.replace('\\', '/').rsplit('/', 1)[-1], pkgs[name].export_class(i))
         missing[key] = missing.get(key, 0) + 1
+    terrain = set()
+    if rp.packages:
+        sp = rp.packages[0]
+        for i, c in sp.cuts.items():
+            if sp.pkg.export_class(i) == 'TerrainInfo':
+                terrain |= {ref - 1 for ref in terrain_maps(sp.pkg, i, c.data, _state['known'].types)
+                            if 0 < ref <= len(sp.pkg.exports) and sp.pkg.export_class(ref - 1) in ue2lin.TEXTURES}
     out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
            'unexplained': sum(b - a for a, b in rp.unexplained), 'how': how, 'settled': rp.settled,
            'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'alone': rp.alone,
            'specs': rp.specs_found, 'map': rp.packages[0].name if rp.packages else None,
-           'queued': sorted(set(rp.missing)), 'packages': {}}
+           'queued': sorted(set(rp.missing)), 'terrain': sorted(terrain), 'packages': {}}
     for name, sp in res.packages.items():
         cuts = {i: (c.data, list(c.lazy), c.skipped, list(c.gaps)) for i, c in sp.cuts.items()}
         out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
@@ -206,10 +244,154 @@ def path_check(pkg):
     return good, len(owner)
 
 
+def replay_reads(d):
+    """{member (lower case, '\\'): sorted merged [(start, end)]} of the file ranges an engine replay read
+    (reads.txt: phase, stream position, member, offset, length)."""
+    got = {}
+    with open(os.path.join(d, 'reads.txt')) as f:
+        for line in f:
+            parts = line.split()
+            if len(parts) >= 5:
+                got.setdefault(parts[2].lower(), []).append((int(parts[3]), int(parts[3]) + int(parts[4])))
+    out = {}
+    for member, spans in got.items():
+        merged = []
+        for a, b in sorted(spans):
+            if merged and a <= merged[-1][1]:
+                merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+            else:
+                merged.append((a, b))
+        out[member] = merged
+    return out
+
+
+def covered(spans, a, b):
+    """Whether the sorted merged spans cover [a, b)."""
+    import bisect
+    k = bisect.bisect_right(spans, (a, float('inf'))) - 1
+    return b <= a or k >= 0 and spans[k][0] <= a and spans[k][1] >= b
+
+
+def find_file(root, member):
+    cur = root
+    for part in member.split('\\'):
+        if not os.path.isdir(cur):
+            return None
+        hit = [e for e in os.listdir(cur) if e.lower() == part.lower()]
+        if not hit:
+            return None
+        cur = os.path.join(cur, hit[0])
+    return cur if os.path.isfile(cur) else None
+
+
+def replay_cut(pkg, i, raw, spans):
+    """Export i's data from an engine replay's file bytes raw and the ranges it read: (data, lazy, skipped, gaps)
+    as a cut gives them, or None. An export read whole is taken as it is (its SeekPos made relative); a texture
+    whose mips were not all read keeps the ones read and writes the others empty."""
+    e = pkg.exports[i]
+    a, b = e.offset, e.offset + e.size
+    if covered(spans, a, b):
+        data, lazy = ue2lin.lazy_bytes(raw[a:b], a)
+        return data, lazy, 0, []
+    if pkg.export_class(i) not in ue2lin.TEXTURES:
+        return None
+    try:
+        data = raw[a:b]
+        head = ue2fmt.tags_end(pkg, data, e.flags)
+        if not covered(spans, a, a + head):
+            return None
+        r = ue2fmt.Reader(data, head)
+        count = r.index()
+        if not covered(spans, a + head, a + r.p):
+            return None
+        mips, gaps, skipped = [], [], 0
+        for k in range(count):
+            at = r.p
+            if not covered(spans, a + at, a + at + 4):
+                return None
+            end = r.i32() - a
+            if not r.p <= end <= len(data) - 10 or not covered(spans, a + end, a + end + 10):
+                return None
+            if covered(spans, a + r.p, a + end):
+                rr = ue2fmt.Reader(data, r.p)
+                n = rr.index()
+                if rr.p + n != end:
+                    return None
+                pixels = data[rr.p:end]
+            else:
+                pixels = b''
+                gaps.append((k, end - r.p))
+                skipped += end - r.p
+            r = ue2fmt.Reader(data, end)
+            mips.append((pixels, r.take(10)))
+        if r.p != len(data):
+            return None
+        out, lazy = ue2lin.texture_data(data, head, mips)
+        return out, lazy, skipped, gaps
+    except (ue2fmt.FormatError, struct.error):
+        return None
+
+
+def apply_replay(d, merged):
+    """Puts what an engine replay of a stream read into the rebuilt packages it holds: an export the replay read
+    (whole, or a texture's header with some of its mips) replaces the cut's. Report lines."""
+    reads = replay_reads(d)
+    lines = []
+    for name in sorted(merged):
+        m = merged[name]
+        spans = reads.get(name.lower())
+        path = find_file(d, name) if spans else None
+        if path is None:
+            continue
+        raw = open(path, 'rb').read()
+        pkg = build(name, m['tables'], {})
+        counts = {'equal': 0, 'corrected': 0, 'added': 0, 'mips added': 0}
+        corrected = []
+        for i, e in enumerate(pkg.exports):
+            # the table's flags: build() clears the load flags of what has no data yet
+            if not e.size or not m['tables'][6][i][4] & uc2xpkg.RF_LoadRuntime or e.offset + e.size > len(raw):
+                continue
+            got = replay_cut(pkg, i, raw, spans)
+            if got is None:
+                continue
+            old = m['cuts'].get(i)
+            if old is not None and old[0] == got[0]:
+                counts['equal'] += 1
+                continue
+            if old is not None and got[3] and len(got[3]) >= len(old[3]):
+                # the cut found as many of this texture's mips as the replay read, or more: the cut's stays
+                continue
+            if old is None:
+                counts['added'] += 1
+            elif old[3] and len(got[3]) < len(old[3]):
+                counts['mips added'] += 1
+            else:
+                counts['corrected'] += 1
+                corrected.append('%s %s' % (pkg.export_class(i), pkg.export_path(i)))
+            m['cuts'][i] = got
+        lines.append('replay %s: %s: %s' % (os.path.basename(os.path.normpath(d)), name.replace('\\', '/'),
+                                             ', '.join('%d %s' % (v, k) for k, v in counts.items())))
+        if corrected:
+            lines.append('    the cut differs from the replay: %s' % ', '.join(corrected))
+    return lines
+
+
+def texture_pixels(name, m, i):
+    """Whether texture i of a merged package has data in at least one of its mips."""
+    data = m['cuts'][i][0]
+    pkg = build(name, m['tables'], {})
+    try:
+        head = ue2fmt.tags_end(pkg, data, m['tables'][6][i][4])
+        return any(pixels for pixels, _ in ue2lin.texture_mips(data, head))
+    except ue2fmt.FormatError:
+        return False
+
+
 def holes(results, merged):
     """The maps not to ship: {map package: [(package, export)]} of the exports their stream's loader read that no
     cut placed. Every export of a map with a load flag (all but the editor's brushes, models and polys) was loaded
-    by the Xbox when it loaded the map, and so was every export of another package the loader queued for it."""
+    by the Xbox when it loaded the map, and so was every export of another package the loader queued for it. A
+    texture a terrain reads (its heightmap, alpha, density and scale maps) must hold pixels too."""
     held = {}
     for out in results.values():
         mp = out['map']
@@ -219,6 +401,8 @@ def holes(results, merged):
         got = {(mp, i) for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5] and
                i not in m['cuts']}
         got |= {(n, i) for n, i in out['queued'] if n in merged and i not in merged[n]['cuts']}
+        # a texture a terrain reads with no pixels at all: the terrain cannot be set up from it
+        got |= {(mp, i) for i in out['terrain'] if i in m['cuts'] and not texture_pixels(mp, m, i)}
         if got:
             held[mp] = sorted(got)
     for name in {n for v in held.values() for n, _ in v}:
@@ -254,6 +438,8 @@ def main():
     ap.add_argument('--out', required=True)
     ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) // 2))
     ap.add_argument('--only', default='', help='comma list of stream names (without .lin)')
+    ap.add_argument('--replay', action='append', default=[],
+                    help='an engine replay of a stream: its packages and reads.txt (repeatable)')
     a = ap.parse_args()
     only = {x.strip().lower() for x in a.only.split(',') if x.strip()}
     todo = [p for p in streams(a.inputs) if not only or os.path.splitext(os.path.basename(p))[0].lower() in only]
@@ -304,6 +490,8 @@ def main():
         m = merged[name]
         for i, versions in sorted(m['versions'].items()):
             m['cuts'][i] = settle(name, m, i, versions)
+    for d in a.replay:
+        report.extend(apply_replay(d, merged))
     held = holes(results, merged)
     written = 0
     for name in sorted(merged):
@@ -343,7 +531,8 @@ def main():
             report.append('    HELD BACK (written to %s/%s): %d exports the Xbox loaded are not placed: %s' % (
                 HELD, rel, len(held[name]), ', '.join(
                     '%s %s%s' % (merged[n]['pkg'].export_class(i), merged[n]['pkg'].export_path(i),
-                                 '' if n == name else ' (%s)' % n.replace('\\', '/').rsplit('/', 1)[-1])
+                                 ' (%s)' % n.replace('\\', '/').rsplit('/', 1)[-1] if n != name else
+                                 ' (a terrain\'s, no pixels)' if i in merged[n]['cuts'] else '')
                     for n, i in held[name])))
     for path, err in failed:
         report.append('%s: FAILED: %s' % (os.path.basename(path), err))

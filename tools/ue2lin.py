@@ -259,7 +259,7 @@ class Types:
                 inner = field(ref - 1, depth + 1)[0]
                 if kind == 'FixedArrayProperty':
                     count = r.i32()
-            return (kind, dim, flags, struct_key, inner, count), nxt
+            return (kind, dim, flags, struct_key, inner, count, pkg.name(exports[j].name).lower()), nxt
 
         for j, e in enumerate(exports):
             cls = pkg.export_class(j)
@@ -312,6 +312,27 @@ class Types:
                     continue
                 for _ in range(f[1]):
                     self.walk_item(f, r, prof, out, depth)
+
+    def named_refs(self, key, r, prof, names):
+        """The references of a binary struct value's own fields (and its supers') named in names, read from r:
+        [(field name, reference)]. FormatError when the layout is not known."""
+        got = []
+        for _ in range(16):
+            if key is None:
+                return got
+            entry = self.structs.get(key)
+            if entry is None:
+                raise FormatError('struct %s not known' % key)
+            key, fields = entry
+            for f in fields:
+                if f[2] & self.SKIPPED:
+                    continue
+                for _ in range(f[1]):
+                    if f[0] == 'ObjectProperty' and len(f) > 6 and f[6] in names:
+                        got.append((f[6], prof.read_index(r)))
+                    else:
+                        self.walk_item(f, r, prof, [], 0)
+        return got
 
     def walk_item(self, f, r, prof, out, depth):
         kind = f[0]
