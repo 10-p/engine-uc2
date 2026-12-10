@@ -18,6 +18,17 @@ Inputs (recognised by themselves; --source xbox|epic when one is not)
                  together. --pc-packages <dir> takes PC-format packages from a folder instead.
   Epic's tree    uc2-avaris-2226: the PC-format packages (Maps/, Textures/, StaticMeshes/, Animations/), System/, the
                  XACT project with its WAVs (Sounds/Avaris.xap, SoundData/, Music/) and the XMV movies.
+  an archive disc  a disc folder whose packages are in a module archive, System/*.umd (xumd.py), and in linear-load
+                 streams, System/*.lin (xlin.py): Unreal Championship. The archive's members are copied as they are
+                 into the folders their archive paths name; the packages only the streams hold (the maps, the
+                 maps' static mesh packages) are rebuilt from them in their own format (cook-lin-packages.py).
+                 Beside them: the localisation, Build.ini, the disc's Default.ini and DefUser.ini (as DefaultXbox.ini
+                 and DefUserXbox.ini), the Karma data (*.ka), the boot pictures (*.tga), the XACT banks
+                 (Sounds/*.xsb, *.xwb) and the movies (*.wmv) at the disc's root.
+  add-ons        further --in folders, after the first: downloadable content packs (a folder holding them is
+                 searched). Their streams are rebuilt with the disc's, their packages go to the folders their kind
+                 names, their localisation into System/ (a file the disc has too is merged, key by key); copies of
+                 one pack (one per region) count once.
 
 Standalone: Python 3.8 or newer, the scripts beside this one, and ffmpeg with ffprobe for the audio and the movies.
 Nothing is kept between runs: a disc image is extracted into <out>/.cook-work, where the steps also work, and that
@@ -29,7 +40,8 @@ Steps
      --uc2-binary-path, the libraries the game loads). What is missing is listed with how to install it and what the cook does without it.
   2. input: recognised and its layout checked; a disc image extracted; ffmpeg tried on the input's smallest movie.
   3. System/ and the packages: copied (a reflink where the file system can), each package checked to be PC format;
-     from a disc, converted by cook-xbox-packages.py (report: Maps/xbox-packages.txt).
+     from a disc, converted by cook-xbox-packages.py (report: Maps/xbox-packages.txt); from an archive disc, the
+     archive expanded and the streams' packages rebuilt by cook-lin-packages.py (same report).
   4. audio (cook-audio.py): Sounds/*.uc2wb, *.ogp, *.uc2cues, Music/*.ogg (Ogg Vorbis), from the project's WAVs or
      decoded from the disc's banks. --xbox-audio copies the disc's .xsb/.xwb instead, which the engine plays itself.
   5. movies (cook-movies.py): Movies/*.ogv, *.oga and Textures/Movies/*.ogv (Ogg Theora/Vorbis).
@@ -94,7 +106,7 @@ SCRIPTS = ('cook-xbox-packages.py', 'cook-audio.py', 'cook-movies.py', 'cookprog
            'uc2xpr.py',
            'uc2xbsp.py', 'uc2xtex.py', 'uc2xmesh.py', 'uc2xrawtri.py', 'uc2xorder.py', 'uc2xstrip.py', 'uc2xmat.py',
            'uc2xskel.py', 'uc2xterrain.py', 'uc2xtables.py', 'uc2xrefs.py', 'uc2types.py', 'scripts/ucpkg.py',
-           'uc2xwb.py', 'uc2xsb.py')
+           'uc2xwb.py', 'uc2xsb.py', 'xumd.py', 'xlin.py')
 # Standard modules the cook's scripts import that a Python build can lack.
 MODULES = ('zlib', 'gzip', 'json', 'hashlib', 'concurrent.futures', 'multiprocessing', 'difflib', 'array')
 
@@ -105,6 +117,9 @@ FFMPEG_NEEDS = {
     'movies': [('demuxer', 'xmv', 'the Xbox movies'), ('decoder', 'wmv2', 'XMV video'),
                ('decoder', 'adpcm_ima_xbox', 'XMV audio'), ('encoder', 'libtheora', 'Ogg Theora video'),
                ('encoder', 'libvorbis', 'Ogg Vorbis movie audio')],
+    'movies-asf': [('demuxer', 'asf', 'the WMV movies'), ('decoder', 'wmv1', 'WMV video'),
+                   ('decoder', 'wmav2', 'WMV audio'), ('encoder', 'libtheora', 'Ogg Theora video'),
+                   ('encoder', 'libvorbis', 'Ogg Vorbis movie audio')],
 }
 # The encoders tried on a generated input: (encoder, lavfi source, ffmpeg options, what ffprobe must read back).
 FFMPEG_TRIES = {
@@ -124,6 +139,16 @@ GAME_LIBS = (
 )
 # Space the cooked folder takes, in bytes (the extracted disc image comes on top while the cook runs).
 OUT_SIZE = 2200 << 20
+# An archive disc: the folder of each package kind, for a module archive's members (their archive path says it too)
+# and an add-on's loose packages.
+PACKAGE_FOLDERS = {'.u': 'System', '.utx': 'Textures', '.usx': 'StaticMeshes', '.ukx': 'Animations',
+                   '.uax': 'Sounds', '.ut2': 'Maps', '.unr': 'Maps'}
+# Epic's localisation extensions (international, German, Spanish, French, Italian), copied into System/.
+LOCALIZATION = ('.int', '.det', '.est', '.frt', '.itt')
+# The disc's inis the game folder keeps under Epic's Xbox names; the engine's PC inis come with the binaries.
+XBOX_INIS = (('Default.ini', 'DefaultXbox.ini'), ('DefUser.ini', 'DefUserXbox.ini'), ('Build.ini', 'Build.ini'))
+# An archive disc's root files: (extension, folder in the game folder, what they are).
+ROOT_FILES = (('.ka', 'KarmaData', 'Karma data'), ('.tga', 'Help', 'boot pictures'))
 
 
 class CookError(Exception):
@@ -294,10 +319,10 @@ def ffmpeg_steps(args):
     steps = []
     if 'audio' not in args.skip and not args.xbox_audio:
         steps.append('audio')
-        if args.source != 'epic':
+        if args.source not in ('epic', 'umd'):
             steps.append('audio-xbox')
     if 'movies' not in args.skip:
-        steps.append('movies')
+        steps.append('movies-asf' if args.source == 'umd' else 'movies')
     return steps
 
 
@@ -326,7 +351,7 @@ def check_tools(args):
                     compile(f.read(), p, 'exec')
             except (SyntaxError, ValueError) as ex:
                 problems.append(('a readable %s (%s)' % (s, ex), 'the cook', 'the tool\'s archive unpacked again'))
-    if args.source != 'epic' and not args.pc_packages and not args.disc_tables:
+    if args.source not in ('epic', 'umd') and not args.pc_packages and not args.disc_tables:
         tables = os.path.join(HERE, TABLES)
         try:
             import uc2xtables
@@ -480,16 +505,18 @@ class Listing:
         return rel.lower() in self.files or rel.lower() in self.dirs
 
     def find(self, rel_dir, ext):
-        """(path, size) of the files of rel_dir (not below it) ending in ext."""
-        pre = rel_dir.lower().rstrip('/') + '/'
+        """(path, size) of the files of rel_dir (not below it; '' is the root) ending in ext."""
+        pre = rel_dir.lower().rstrip('/') + '/' if rel_dir else ''
         return sorted(v for low, v in self.files.items()
                       if low.startswith(pre) and '/' not in low[len(pre):] and low.endswith(ext))
 
 
 def looks_like(listing):
-    """'epic', 'xbox' or None, from the folders only Epic's tree or only a disc has."""
+    """'epic', 'xbox', 'umd' or None, from the folders only Epic's tree or only a disc has."""
     if listing.has('SoundData') or listing.find('Maps', '.unr'):
         return 'epic'
+    if listing.find('System', '.umd'):
+        return 'umd'
     if listing.find('XboxMaps', '.lin') or listing.has('default.xbe') or not listing.has('Maps'):
         return 'xbox' if listing.has('System') else None
     return None
@@ -510,16 +537,26 @@ def open_input(args):
         raise CookError('--in %s: not a disc image the cook reads (%s)' % (args.input, ex))
 
 
-def extract(args, img, work):
+def disc_parts(args, listing):
+    """The folders and root files of a disc the cook reads."""
+    if args.source != 'umd':
+        return DISC_DIRS
+    roots = [p for low, (p, _) in listing.files.items() if '/' not in low and low.endswith(
+        tuple(ext for ext, _, _ in ROOT_FILES) + ('.wmv', '.asf'))]
+    return ('System', 'Sounds', 'Media') + tuple(roots)
+
+
+def extract(args, img, work, listing):
     """A disc image's files the cook reads, into work/disc."""
     import xiso
     dest = os.path.join(work, 'disc')
-    say('  extracting %s of the image into %s' % (', '.join(DISC_DIRS), dest))
+    parts = disc_parts(args, listing)
+    say('  extracting %s of the image into %s' % (', '.join(parts), dest))
 
     def progress(path, length, number, count):
         say('    extracting file %d of %d: %s (%.1f MB)' % (number, count, path, length / 1e6))
     try:
-        n, total = img.extract(dest, DISC_DIRS, progress)
+        n, total = img.extract(dest, parts, progress)
     except xiso.XisoError as ex:
         raise CookError(str(ex))
     if n == 0:
@@ -531,6 +568,8 @@ def extract(args, img, work):
 def check_input(args, listing):
     """Returns the list of problems with the input's layout for args.source."""
     problems = []
+    if args.source == 'umd':
+        return check_archive_disc(args, listing)
     have = {os.path.splitext(os.path.basename(p))[0].lower() for p, _ in listing.find('System', '.u')}
     lacking = [p for p in SCRIPT_PACKAGES if p.lower() not in have]
     if lacking:
@@ -565,10 +604,29 @@ def check_input(args, listing):
     return problems
 
 
+def check_archive_disc(args, listing):
+    """The problems with an archive disc's layout (and its add-ons')."""
+    problems = []
+    if not listing.find('System', '.lin'):
+        problems.append('no System/*.lin (the levels\' linear-load streams)')
+    if not listing.has('System/Build.ini'):
+        problems.append('no System/Build.ini')
+    if 'audio' not in args.skip and not listing.find('Sounds', '.xsb'):
+        problems.append('no Sounds/*.xsb (the XACT sound bank)')
+    if 'movies' not in args.skip and not listing.find('', '.wmv'):
+        problems.append('no *.wmv movies at the disc\'s root')
+    for path in args.addons:
+        if not os.path.isdir(path):
+            problems.append('--in %s: an add-on is a folder' % path)
+        elif not addon_files(path):
+            problems.append('--in %s: no streams (.lin), packages or localisation in it' % path)
+    return problems
+
+
 def try_movie(args, listing, img):
     """ffmpeg on the first second of the input's smallest movie: None, or what went wrong."""
     if 'movies' not in args.skip and shutil.which('ffmpeg'):
-        movies = listing.find('Movies', '.xmv')
+        movies = listing.find('Movies', '.xmv') + listing.find('', '.wmv')
         if movies:
             rel, size = min(movies, key=lambda m: m[1])
             with tempfile.TemporaryDirectory(prefix='uc2-cook-check-') as tmp:
@@ -709,7 +767,10 @@ def in_repository(*rel):
 
 def copy_packages(args, src, out, log):
     """System/ from the input; the PC-format packages from the input (epic), --pc-packages (xbox) or converted
-    from the disc (xbox)."""
+    from the disc (xbox); an archive disc's packages (umd)."""
+    if args.source == 'umd':
+        copy_archive_disc(args, src, out, log)
+        return
     n = 0
     sysdir = find_ci(src, 'System')
     todo = []
@@ -766,6 +827,178 @@ def copy_packages(args, src, out, log):
         log.append('%s/: %d packages from %s' % (rel, len(files), find_ci(root, rel)))
     if xbox:
         raise CookError('packages the engine cannot load:\n  ' + '\n  '.join(xbox))
+
+
+def addon_wanted(name):
+    """Whether an add-on's file is one the cook reads: a stream, a package or localisation."""
+    ext = os.path.splitext(name)[1].lower()
+    return ext == '.lin' or ext in PACKAGE_FOLDERS or ext in LOCALIZATION
+
+
+def addon_files(root):
+    return sorted(os.path.join(d, f) for d, _, files in os.walk(root) for f in files if addon_wanted(f))
+
+
+def addon_packs(args):
+    """The add-ons' packs, every folder holding files the cook reads: [(folder, [files])]. A pack whose files (names
+    and contents) are another's (the copy for another region) counts once."""
+    packs, seen = [], set()
+    for root in args.addons:
+        for d, _, files in sorted(os.walk(os.path.abspath(root))):
+            mine = sorted(os.path.join(d, f) for f in files if addon_wanted(f))
+            key = tuple((os.path.basename(p).lower(), sha256(p)) for p in mine)
+            if mine and key not in seen:
+                seen.add(key)
+                packs.append((d, mine))
+    return packs
+
+
+def ini_sections(text):
+    """An ini's lines grouped by section: [(header line or None, [lines])], line ends kept."""
+    out = [(None, [])]
+    for line in text.splitlines(True):
+        if line.strip().startswith('[') and line.strip().endswith(']'):
+            out.append((line, []))
+        else:
+            out[-1][1].append(line)
+    return out
+
+
+def merge_localization(base, extra):
+    """base (a localisation file's bytes) with extra's keys: a key of a section base has replaces base's line,
+    other keys go at the end of their section, new sections at the end. Latin-1 and the line ends are kept."""
+    secs = ini_sections(base.decode('latin-1'))
+    eol = '\r\n' if b'\r\n' in base else '\n'
+
+    def key(line):
+        return line.split('=', 1)[0].strip().lower() if '=' in line else None
+    for head, lines in ini_sections(extra.decode('latin-1')):
+        lines = [l if l.endswith('\n') else l + eol for l in lines if l.strip()]
+        if head is None and not lines:
+            continue
+        name = head.strip().lower() if head else None
+        match = [s for s in secs if (s[0].strip().lower() if s[0] else None) == name]
+        if not match:
+            if secs[-1][1] and secs[-1][1][-1].strip():
+                secs[-1][1].append(eol)
+            secs.append((head if head.endswith('\n') else head + eol, lines))
+            continue
+        body = match[-1][1]
+        for line in lines:
+            k = key(line)
+            at = [i for i, l in enumerate(body) if k is not None and key(l) == k]
+            if at:
+                body[at[-1]] = line
+            else:
+                end = len(body)
+                while end and not body[end - 1].strip():
+                    end -= 1
+                if end and not body[end - 1].endswith('\n'):
+                    body[end - 1] += eol
+                body.insert(end, line)
+    return ''.join((h or '') + ''.join(ls) for h, ls in secs).encode('latin-1')
+
+
+def copy_archive_disc(args, src, out, log):
+    """An archive disc and its add-ons: the module archives expanded (their members are copied as they are, into the
+    folders their archive paths name), System/'s localisation (merged with the add-ons'), Build.ini and the disc's
+    inis, the Karma data and the boot pictures, the add-ons' packages and localisation."""
+    import xumd
+    sysdir = find_ci(src, 'System')
+    expanded = os.path.join(out.work, 'umd')
+    for f in sorted(os.listdir(sysdir)):
+        if not f.lower().endswith('.umd'):
+            continue
+        with xumd.Archive(os.path.join(sysdir, f)) as a:
+            say('  expanding System/%s: %d members' % (f, len(a.items)))
+            for k, item in enumerate(a.items):
+                parts = item[0].replace('\\', '/').split('/')
+                if '..' in parts or len(parts) != 2:
+                    raise CookError('System/%s: a member outside the game folder\'s folders: %s' % (f, item[0]))
+                say('    extracting member %d of %d: %s' % (k + 1, len(a.items), '/'.join(parts)))
+                dst = os.path.join(expanded, *parts)
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                with open(dst, 'wb') as g:
+                    g.write(a.read(item))
+        log.append('System/%s: %d members expanded' % (f, len(a.items)))
+    packs = addon_packs(args)
+    for d, files in packs:
+        log.append('add-on %s: %s' % (d, ', '.join(os.path.basename(p) for p in files)))
+    # the packages: the archive's members, then the add-ons' loose ones, each into its kind's folder
+    todo = []
+    for folder in sorted(os.listdir(expanded)) if os.path.isdir(expanded) else []:
+        for fn in sorted(os.listdir(os.path.join(expanded, folder))):
+            todo.append((os.path.join(expanded, folder, fn), '%s/%s' % (folder, fn), True))
+    for _, files in packs:
+        for p in files:
+            ext = os.path.splitext(p)[1].lower()
+            if ext in PACKAGE_FOLDERS:
+                todo.append((p, '%s/%s' % (PACKAGE_FOLDERS[ext], os.path.basename(p)), False))
+    taken = {}
+    for k, (p, rel, member) in enumerate(todo):
+        if package_licensee(p) is None:
+            raise CookError('%s: not a package' % p)
+        if rel.lower() in taken:
+            raise CookError('%s and %s are both %s' % (taken[rel.lower()], p, rel))
+        taken[rel.lower()] = p
+        say('    copying package %d of %d: %s' % (k + 1, len(todo), rel))
+        if member:
+            out.move(p, rel)
+        else:
+            out.copy(p, rel)
+    say('  %d packages: %d archive members, %d from add-ons' % (len(todo), sum(t[2] for t in todo),
+                                                                sum(not t[2] for t in todo)))
+    # System/: the localisation and the inis; an add-on's localisation file the disc has too is merged into it
+    texts = {}
+    for f in sorted(os.listdir(sysdir)):
+        if os.path.splitext(f)[1].lower() in LOCALIZATION:
+            texts[f.lower()] = [f, os.path.join(sysdir, f), None]
+    merged = []
+    for _, files in packs:
+        for p in files:
+            f = os.path.basename(p)
+            if os.path.splitext(f)[1].lower() not in LOCALIZATION:
+                continue
+            if f.lower() not in texts:
+                texts[f.lower()] = [f, p, None]
+                continue
+            t = texts[f.lower()]
+            if t[2] is None:
+                with open(t[1], 'rb') as g:
+                    t[2] = g.read()
+            with open(p, 'rb') as g:
+                t[2] = merge_localization(t[2], g.read())
+            merged.append(p)
+    n = 0
+    for f, p, data in sorted(texts.values()):
+        if data is None:
+            n += out.copy(p, 'System/' + f)
+        else:
+            tmp = os.path.join(out.work, f)
+            with open(tmp, 'wb') as g:
+                g.write(data)
+            out.move(tmp, 'System/' + f)
+            n += 1
+    if merged:
+        log.append('System/: merged into the disc\'s localisation: %s' % ', '.join(merged))
+    for name, dst in XBOX_INIS:
+        p = find_ci(sysdir, name)
+        if p:
+            n += out.copy(p, 'System/' + dst)
+            log.append('System/%s: the disc\'s System/%s' % (dst, name))
+    say('  System/: %d localisation files (%d merged), %d written' % (len(texts), len(merged), n))
+    for ext, folder, what in ROOT_FILES:
+        found = [f for f in sorted(os.listdir(src)) if f.lower().endswith(ext) and os.path.isfile(os.path.join(src, f))]
+        for f in found:
+            out.copy(os.path.join(src, f), '%s/%s' % (folder, f))
+        if found:
+            say('  %s/: %d %s' % (folder, len(found), what))
+            log.append('%s/: %s (%s)' % (folder, ', '.join(found), what))
+    left = [f for f in sorted(os.listdir(src)) if f.lower().endswith('.xbe')]
+    media = find_ci(src, 'Media')
+    left += ['Media/' + f for f in sorted(os.listdir(media)) if not f.lower().endswith(('.xwb', '.xsb'))] if media else []
+    if left:
+        log.append('left out (Xbox programs and dashboard files the game does not read): %s' % ', '.join(left))
 
 
 def convert_packages(args, src, out, log):
@@ -983,7 +1216,8 @@ def write_record(args, src, out, log):
                                                          else []) + rest + ['(asked)']
     lines = ['cook.py %s' % ' '.join('"%s"' % a if ' ' in a else a for a in cmd),
              'date: %s' % datetime.datetime.now().isoformat(timespec='seconds'),
-             'source: %s, %s' % (args.source, os.path.abspath(args.input)),
+             'source: %s, %s' % (args.source, os.path.abspath(args.input))] + [
+                 'add-on: %s' % os.path.abspath(a) for a in args.addons] + [
              'tools: %s, %s, Python %s' % (tool_version(), ff, sys.version.split()[0]), ''] + log
     with open(out.abs('COOK.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
@@ -1014,15 +1248,18 @@ def check_tools_step(args):
     if problems:
         raise CookError('%d tool(s) missing: install them and run again' % len(problems))
     say('  Python %s, the scripts%s%s: ok' % (
-        platform.python_version(), ', the PC tables' if args.source != 'epic' and not args.disc_tables else '',
+        platform.python_version(), ', the PC tables' if args.source not in ('epic', 'umd') and not args.disc_tables
+        else '',
         ', ffmpeg and ffprobe' if ffmpeg_steps(args) else ''))
 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    ap.add_argument('--in', dest='input', help='the input: a disc image, a disc folder or Epic\'s tree')
+    ap.add_argument('--in', dest='inputs', action='append', default=[],
+                    help='the input: a disc image, a disc folder or Epic\'s tree; again: an add-on folder (an archive '
+                         'disc\'s downloadable content)')
     ap.add_argument('--out', help='the game folder to write')
-    ap.add_argument('--source', choices=('epic', 'xbox'), help="the input's kind, when it is not recognised")
+    ap.add_argument('--source', choices=('epic', 'xbox', 'umd'), help="the input's kind, when it is not recognised")
     ap.add_argument('--pc-packages', default='', help='xbox: take the PC-format packages from this folder instead '
                                                       'of converting the disc\'s')
     ap.add_argument('--disc-tables', action='store_true', help="xbox: keep the disc's package tables (no network "
@@ -1039,6 +1276,8 @@ def main():
     ap.add_argument('--ask', action='store_true', help='check the tools, then ask for the input and the game folder '
                                                        'when they are not given (cook.cmd does this)')
     args = ap.parse_args()
+    args.input = args.inputs[0] if args.inputs else None
+    args.addons = args.inputs[1:]
     args.skip = {s for s in args.skip.split(',') if s}
     if args.skip - {'audio', 'movies'}:
         ap.error('--skip takes audio and movies')
@@ -1061,10 +1300,13 @@ def main():
         listing = None
         if args.input:
             listing, img = open_input(args)
-            kind = 'xbox' if img is not None else looks_like(listing)
+            kind = looks_like(listing) if img is None or looks_like(listing) == 'umd' else 'xbox'
             if args.source and kind and kind != args.source:
                 raise CookError('%s looks like %s, not --source %s' % (
-                    args.input, {'epic': "Epic's source tree", 'xbox': 'an Xbox disc'}[kind], args.source))
+                    args.input, {'epic': "Epic's source tree", 'xbox': 'an Xbox disc',
+                                 'umd': 'an archive disc'}[kind], args.source))
+            if args.addons and (args.source or kind) != 'umd':
+                raise CookError('add-ons (a second --in) go with an archive disc only')
             args.source = args.source or kind
             if not args.source:
                 raise CookError('%s is neither an Xbox disc nor Epic\'s tree (--source says which)' % args.input)
@@ -1095,7 +1337,7 @@ def main():
         out = Output(os.path.abspath(args.out))
         out.open()
         try:
-            src = extract(args, img, out.work) if img is not None else os.path.abspath(args.input)
+            src = extract(args, img, out.work, listing) if img is not None else os.path.abspath(args.input)
             if img is not None:
                 img.close()
                 img = None

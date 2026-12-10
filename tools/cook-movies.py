@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
-"""cook-movies.py: cook Unreal Championship 2's Xbox movies (XMV: WMV2 video, Xbox ADPCM or PCM audio) into
-Ogg Theora/Vorbis files the portable movie player (Source/UC2Movie) plays.
+"""cook-movies.py: cook the Xbox movies (Unreal Championship 2's XMV: WMV2 video, Xbox ADPCM or PCM audio; Unreal
+Championship's WMV: WMV1 video, WMA audio) into Ogg Theora/Vorbis files the portable movie player (Source/UC2Movie)
+plays.
 
 Input (read only; --src <dir>): Movies/*.xmv and Textures/Movies/*.xmv of Epic's tree or of the game's Xbox disc
-(the same files).
+(the same files), and *.wmv, *.asf at the root of a disc (movies, as Movies/<Name>.ogv).
 
 Output (never committed; --out <dir>):
   Movies/<Name>.ogv               Theora video + the international (first, English) audio track as Vorbis
@@ -37,6 +38,7 @@ import subprocess
 import sys
 import threading
 import time
+from fractions import Fraction
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cookprogress  # noqa: E402
@@ -125,7 +127,8 @@ def classify(lines):
 
 def probe(src):
     rc, out, err = run(['ffprobe', '-v', 'error', '-show_entries',
-                        'stream=index,codec_name,codec_type,width,height,pix_fmt,sample_rate,channels',
+                        'stream=index,codec_name,codec_type,width,height,pix_fmt,sample_rate,channels,'
+                        'r_frame_rate',
                         '-of', 'json', src])
     if rc:
         raise RuntimeError('ffprobe failed on %s: %s' % (src, err[-3:]))
@@ -136,14 +139,26 @@ def probe(src):
     return streams, pts
 
 
-def frame_rate(pts):
-    """The XMV stores millisecond times; 33/34 ms steps are 30 fps, 66/67 ms steps 15 fps."""
+def frame_rate(pts, declared=None):
+    """The XMV and ASF store millisecond times; 33/34 ms steps are 30 fps, 66/67 ms steps 15 fps. An ASF stream
+    declared at 30000/1001 fps (NTSC) keeps that rate. Returns a Fraction."""
     steps = sorted(round((b - a) * 1000) for a, b in zip(pts, pts[1:]) if b > a)
     med = steps[len(steps) // 2]
+    if declared == Fraction(30000, 1001) and abs(med - 1000.0 / declared) <= 1.0:
+        return declared
     for fps in (30, 15, 25, 60):
         if abs(med - 1000.0 / fps) <= 1.0:
-            return fps
+            return Fraction(fps)
     raise RuntimeError('cannot tell the frame rate from a median step of %d ms' % med)
+
+
+def fps_text(fps):
+    """A frame rate for ffmpeg's fps filter and the manifest: 30, or 30000/1001."""
+    return str(fps.numerator) if fps.denominator == 1 else '%d/%d' % (fps.numerator, fps.denominator)
+
+
+def fps_json(fps):
+    return fps.numerator if fps.denominator == 1 else fps_text(fps)
 
 
 def pcm_stats(src, stream, warnings, wav=None):
@@ -251,7 +266,7 @@ def measure(src, fps, out, warnings):
     # One thread (run): ffmpeg's frame-threaded Theora decoder is not deterministic; on one thread it agrees with
     # libtheora.
     rc, _, err = run(['ffmpeg', '-v', 'info', '-nostats', '-i', src, '-i', out, '-lavfi',
-                      '[0:v]fps=%d,split[r1][r2];[1:v]split[o1][o2];[r1][o1]psnr;[r2][o2]ssim' % fps, '-f', 'null',
+                      '[0:v]fps=%s,split[r1][r2];[1:v]split[o1][o2];[r1][o1]psnr;[r2][o2]ssim' % fps, '-f', 'null',
                       '-'])
     psnr = [l for l in err if 'PSNR y:' in l]
     if psnr:
@@ -296,9 +311,10 @@ def cook_one(src, kind, outdir, args, items):
     if len(v) != 1:
         raise RuntimeError('%s: %d video streams' % (name, len(v)))
     v = v[0]
-    fps = frame_rate(pts)
+    declared = Fraction(v['r_frame_rate']) if v.get('r_frame_rate', '0/0') != '0/0' else None
+    fps = frame_rate(pts, declared if src.lower().endswith(('.wmv', '.asf')) else None)
     slots = int(round(pts[-1] * fps)) + 1
-    step = 1000.0 / fps
+    step = 1000.0 / float(fps)
     gaps = [(round(x, 3), round((y - x) * 1000)) for x, y in zip(pts, pts[1:]) if (y - x) * 1000 > step * 1.5]
 
     # Audio: decode every track (sample count + PCM hash) to find tracks identical to the first.
@@ -330,8 +346,8 @@ def cook_one(src, kind, outdir, args, items):
     if tracks:
         aq = args.pcm_audio_quality if tracks[0]['codec'].startswith('pcm') else args.audio_quality
         cmd += ['-map', '1:a:0', '-c:a', 'libvorbis', '-q:a', str(aq)]
-    cmd += ['-vf', 'fps=%d' % fps, '-pix_fmt', 'yuv420p', '-c:v', 'libtheora', '-q:v', str(args.video_quality),
-            '-g', str(args.keyint)] + common + [ogv]
+    cmd += ['-vf', 'fps=%s' % fps_text(fps), '-pix_fmt', 'yuv420p', '-c:v', 'libtheora',
+            '-q:v', str(args.video_quality), '-g', str(args.keyint)] + common + [ogv]
     progress_step('encoding the video, %d frames%s' % (slots, ' and the first audio track' if tracks else ''))
     rc, _, err = run(cmd)
     warnings.extend(('encode video', t, e) for t, e in classify(err))
@@ -378,8 +394,8 @@ def cook_one(src, kind, outdir, args, items):
             o['samples_decoded_ffmpeg'] = n
             o['samples_in'] = tracks[o['track']]['samples_in']
     if not args.no_measure:
-        progress_step('measuring PSNR and SSIM against the XMV')
-    quality = measure(src, fps, ogv, warnings) if not args.no_measure else {}
+        progress_step('measuring PSNR and SSIM against the source')
+    quality = measure(src, fps_text(fps), ogv, warnings) if not args.no_measure else {}
     for t in tracks:
         os.remove(t.pop('wav'))
     os.rmdir(tmp)
@@ -388,7 +404,7 @@ def cook_one(src, kind, outdir, args, items):
         'name': name, 'kind': kind, 'source': os.path.relpath(src, args.src), 'source_bytes': os.path.getsize(src),
         'source_sha1': src_sha1, 'settings': settings,
         'video': {'codec': v['codec_name'], 'size': '%dx%d' % (v['width'], v['height']), 'pix_fmt': v['pix_fmt'],
-                  'fps': fps, 'packets_in': len(pts), 'last_pts': pts[-1], 'slots': slots,
+                  'fps': fps_json(fps), 'packets_in': len(pts), 'last_pts': pts[-1], 'slots': slots,
                   'duration': slots / float(fps), 'held_frames': gaps,
                   'pow2': all(x & (x - 1) == 0 for x in (v['width'], v['height']))},
         'audio': tracks, 'outputs': outputs, 'quality': quality,
@@ -403,7 +419,7 @@ def cook_one(src, kind, outdir, args, items):
     }
     json.dump(res, open(state_path + '.tmp', 'w'), indent=1)
     os.replace(state_path + '.tmp', state_path)
-    log('%-28s %s %2d fps %5d packets -> %5d frames (granule %s) %d audio track(s), %d language file(s), '
+    log('%-28s %s %2s fps %5d packets -> %5d frames (granule %s) %d audio track(s), %d language file(s), '
         '%s, PSNR-Y %s SSIM %s' % (name, res['video']['size'], fps, len(pts), ov['frames_out'], ov['frames_granule'],
                                    len(tracks), len(outputs) - 1, 'OK' if res['checks']['frames'] and
                                    res['checks']['samples'] else 'MISMATCH', quality.get('psnr_y'),
@@ -424,7 +440,7 @@ def report(results, outdir, args):
     tin = sum(r['source_bytes'] for r in results)
     tout = sum(o['bytes'] for r in results for o in r['outputs'])
     nout = sum(len(r['outputs']) for r in results)
-    L.append('cook-movies.py: %d XMV in (%.1f MB) -> %d files out (%.1f MB, %.1f%% of the XMV bytes)'
+    L.append('cook-movies.py: %d movies in (%.1f MB) -> %d files out (%.1f MB, %.1f%% of the source bytes)'
              % (len(results), tin / 1e6, nout, tout / 1e6, 100.0 * tout / tin if tin else 0))
     for kind in ('movie', 'texture'):
         rs = [r for r in results if r['kind'] == kind]
@@ -438,7 +454,7 @@ def report(results, outdir, args):
     ps = [float(r['quality']['psnr_y']) for r in results if r['quality'].get('psnr_y') not in (None, 'inf')]
     ss = [float(r['quality']['ssim_all']) for r in results if r['quality'].get('ssim_all')]
     if ps:
-        L.append('quality vs decoded XMV: PSNR-Y min %.2f median %.2f max %.2f dB; SSIM(all) min %.4f median %.4f'
+        L.append('quality vs the decoded source: PSNR-Y min %.2f median %.2f max %.2f dB; SSIM(all) min %.4f median %.4f'
                  % (min(ps), sorted(ps)[len(ps) // 2], max(ps), min(ss), sorted(ss)[len(ss) // 2]))
     L.append('')
     L.append('%-28s %-8s %3s %6s %6s %6s %5s %-14s %9s %9s %8s %7s %7s %s' % (
@@ -448,7 +464,7 @@ def report(results, outdir, args):
         v, o = r['video'], r['outputs'][0]
         t = r['audio']
         langs = ','.join(x['lang'] for x in t if x['index'] == 0 or not x['same_as_int'])
-        L.append('%-28s %-8s %3d %6d %6d %6d %5d %-14s %9s %9s %8s %7s %7s %s' % (
+        L.append('%-28s %-8s %3s %6d %6d %6d %5d %-14s %9s %9s %8s %7s %7s %s' % (
             r['name'], v['size'], v['fps'], v['packets_in'], v['slots'], o['frames_out'],
             len(v['held_frames']), ('%dx%s %s' % (len(t), t[0]['codec'].replace('adpcm_ima_xbox', 'adpcm')
                                                   .replace('pcm_s16le', 'pcm'), langs)) if t else '-',
@@ -500,10 +516,11 @@ def main():
     args.jobs = max(1, args.jobs)
 
     srcs = []
-    for kind, sub in (('movie', 'Movies'), ('texture', os.path.join('Textures', 'Movies'))):
+    for kind, sub, exts in (('movie', 'Movies', ('.xmv',)), ('texture', os.path.join('Textures', 'Movies'), ('.xmv',)),
+                            ('movie', '', ('.wmv', '.asf'))):
         d = os.path.join(args.src, sub)
         for f in sorted(os.listdir(d) if os.path.isdir(d) else []):
-            if f.lower().endswith('.xmv'):
+            if f.lower().endswith(exts) and os.path.isfile(os.path.join(d, f)):
                 srcs.append((os.path.join(d, f), kind))
     only = set(x for x in args.only.split(',') if x)
     if only:

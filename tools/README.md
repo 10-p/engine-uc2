@@ -74,7 +74,7 @@ In the repository the cook is `tools/cook.py`.
 
 | Option | What it does |
 | --- | --- |
-| `--in <path>` | your disc image, disc folder or Epic's tree |
+| `--in <path>` | your disc image, disc folder or Epic's tree; given again, an add-on folder (Unreal Championship's downloadable content, below) |
 | `--out <folder>` | the game folder: a new one, or one the cook made before (a second cook updates it and keeps your settings and saves) |
 | `--check` | checks the tools and the input, and writes nothing |
 | `--uc2-binary-path <file>` | also copies the game (`uc2.bin` or `uc2.exe`) into `System/`, with the OpenAL library and the settings it runs with: the release's `Default.ini`, `DefUser.ini` and `DefUnrealEd.ini` beside it (a warning when `Default.ini` is not there); every other ini stays the disc's |
@@ -154,3 +154,30 @@ The cook prints the message Windows gave, the file it was about, and what usuall
 have: a texture the disc never carried shows as a placeholder, a static mesh it never carried has no geometry, and a
 font none of whose pages it carried is left out (the editor then draws its text with the game's own font). If a step
 fails, its log is in `.cook-logs/`.
+
+## Unreal Championship
+
+The same cook makes Unreal Championship's game folder from that game's Xbox disc, a folder with the disc's files,
+and its downloadable content:
+
+```bash
+python3 cook.py --in "Unreal Championship" --in "Unreal Championship DLC" --out UC1
+```
+
+The second `--in` is a folder holding the content packs (each a folder with a map's `.lin`, its `TB.utx` and its
+localisation); a folder with copies of one pack for several regions gives each pack once. The cook recognises the
+disc by its module archive, `System/XBoxGame.umd`.
+
+- **Packages.** The archive's members (the script packages, textures, sounds, animations and three static mesh
+  packages) are copied as they are, into the folders their archive paths name (`System\Core.u` to `System/Core.u`).
+  The engine reads them in their own format (package version 119, licensee 30); nothing is converted. The packs'
+  texture packages go to `Textures/`.
+- **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are
+  copied; a pack's file of the same name as one of the disc's (`XMaps.int`) is merged into it, key by key. The disc's
+  `Build.ini` is copied, its `Default.ini` and `DefUser.ini` become `DefaultXbox.ini` and `DefUserXbox.ini` (the
+  game's PC inis come with its binaries). The Karma data (`*.ka`) goes to `KarmaData/`, the boot pictures
+  (`splash.tga`, `copyright.tga`) to `Help/`.
+- **Movies.** The three WMV movies at the disc's root become `Movies/<Name>.ogv`, at their own 30000/1001 frames per
+  second.
+- Left out: the Xbox programs (`*.xbe`), `Media/ArialUni.Ttf` and `Media/dlcustom.xpr`, which the game does not read.
+
