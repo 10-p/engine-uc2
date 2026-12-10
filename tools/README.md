@@ -199,3 +199,6 @@ disc by its module archive, `System/XBoxGame.umd`.
   second.
 - Left out: the Xbox programs (`*.xbe`), `Media/ArialUni.Ttf` and `Media/dlcustom.xpr`, which the game does not read.
 
+`tools/dev/mkassets-uc1.sh <game folder> <asset tree>` makes the canonical asset tree of such a game folder (real
+copies of the packages and `System/`, hard links to the cooked sound, music and movies, `MANIFEST.sha256`).
+
