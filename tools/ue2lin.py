@@ -1,0 +1,1314 @@
+#!/usr/bin/env python3
+"""ue2lin.py: rebuild the packages a linear-load stream (.lin) holds, standard library only.
+
+A stream is every byte the Xbox loader read while it loaded a level, in reading order (xlin.py removes its transport
+and envelope). Most of it is bytes of packages already on the disc, known in full (a module archive's members, loose
+packages: Known); the rest are the packages only the streams hold, which this module cuts back out:
+
+    import ue2lin
+    known = ue2lin.Known()
+    known.add('System\\\\Core.u', data)                   # every package on the disc, by its archive path
+    result = ue2lin.read_stream('System/DM-Antalus.lin', known)
+    for pkg in result.packages:                         # uc2xpkg.Package, export.data None where the stream has none
+        ...
+    merged = ue2lin.merge([result, ...])                # one package per name, exports checked equal across streams
+
+The format profile comes from each package summary (ue2fmt.py). Unreal Championship 2 (version 151) records one
+package per stream with no envelope: uc2xpkg.read_lin cuts it. The Unreal Tournament 2003 family (Unreal
+Championship, version 119) records every package the level needed: each package's summary and tables twice (the
+linker reads them, then reads them again for its quick MD5), and its exports as the loader serialised them
+(UnLinker.cpp, UnObj.cpp):
+
+- the level's exports in creation order (ULinkerLoad::LoadAllObjects, then UObject::EndLoad, which does not sort):
+  a Level preloads its Model after its own data, a Model preloads its Polys after its Polys reference;
+- the other packages' exports only as the loaded objects referred to them, found here by their data;
+- lazy arrays (TLazyArray) as an i32 SeekPos, the offset in the package file after the array, and the array only
+  where the loader read it: a static mesh's RawTriangles never, a texture's mips below its LOD never;
+- reads of the known packages between and inside them, with the loader's re-reads (a script token read twice).
+
+A rebuilt export keeps its bytes; an array the stream skipped becomes an empty one, and every lazy array's SeekPos is
+written relative to the export's start (Export.lazy: uc2xpkg.Package.write makes it absolute). Each export's stream
+bytes plus the skipped arrays' bytes must equal its SerialSize, and a level's or a stream's leftovers are counted in
+the result: the self-checks of the cut.
+
+  tools/ue2lin.py <archive.umd> <stream.lin>...     the packages each stream holds and what was found of them
+"""
+import bisect
+import struct
+import sys
+
+import ue2fmt
+import uc2xpkg
+import xlin
+import xumd
+from ue2fmt import FormatError, Reader, pack_index
+from uc2xpkg import Package
+
+TAG = struct.pack('<I', ue2fmt.TAG)
+RF_LoadRuntime = uc2xpkg.RF_LoadRuntime
+# Classes whose exports are only tags (no native data), as far as the cut needs to know: everything not listed.
+NATIVE = {
+    'Model', 'Polys', 'Level', 'StaticMesh', 'StaticMeshInstance', 'Texture', 'Cubemap', 'Palette', 'Font',
+    'TerrainInfo', 'TerrainSector', 'TerrainPrimitive', 'FluidSurfacePrimitive', 'ConvexVolume', 'Sound',
+    'ProceduralSound', 'SoundGroup', 'MaterialSequence', 'SkeletalMesh', 'MeshAnimation', 'VertMesh', 'Animation',
+    'TextBuffer', 'KMeshProps',
+}
+TEXTURES = ('Texture', 'Cubemap')
+STATICMESH_VERSION = 13      # the InternalVersion Unreal Championship's static meshes store after RawTriangles
+
+
+def common(a, ai, b, bi, limit):
+    """Length of the common run of a[ai:] and b[bi:], at most limit."""
+    n = min(limit, len(a) - ai, len(b) - bi)
+    if n <= 0:
+        return 0
+    if a[ai:ai + n] == b[bi:bi + n]:
+        return n
+    lo, hi = 0, n
+    while hi - lo > 64:
+        mid = (lo + hi) // 2
+        if a[ai:ai + mid] == b[bi:bi + mid]:
+            lo = mid
+        else:
+            hi = mid
+    while lo < hi and a[ai + lo] == b[bi + lo]:
+        lo += 1
+    return lo
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Known bytes
+# ---------------------------------------------------------------------------------------------------------------
+class Known:
+    """The packages already on the disc (a container's members, loose packages): a stream's reads from them are
+    runs of their bytes. Reads are matched export by export (an export read whole, or suspended by a nested
+    preload and resumed, with lazy arrays skipped and bytes re-read), or anywhere in a package (a lazy array loaded
+    later) through a window index."""
+
+    K = 12              # bytes of an export's start in the start index
+    WINDOW = 32         # bytes of a window, one window every STRIDE bytes of each package
+    STRIDE = 128
+
+    def __init__(self):
+        self.packages = {}      # name -> (data, Package)
+        self.guids = {}         # summary GUID -> name
+        self.starts = {}
+        self.tails = {}
+        self.windows = {}
+        self.types = Types()
+        self._family_of = {}
+        self._families = {}
+
+    def add(self, name, data):
+        """A package file of the disc (anything else is ignored)."""
+        if data[:4] != TAG:
+            return
+        try:
+            pkg = Package.parse(data)
+        except (FormatError, UnicodeDecodeError, struct.error):
+            return
+        for k, e in enumerate(pkg.exports):
+            e.index = k
+        self.packages[name] = (data, pkg)
+        self.guids[pkg.guid] = name
+        self.types.add(pkg)
+        for k, e in enumerate(pkg.exports):
+            if e.size >= self.K:
+                self.starts.setdefault(data[e.offset:e.offset + self.K], []).append((name, k))
+            # an export whose first bytes were read before a nested preload: the rest starts a few bytes in
+            for skip in range(1, 5):
+                if e.size - skip >= 8:
+                    key = data[e.offset + skip:e.offset + skip + 8]
+                    if len(set(key)) >= (5 if e.size > 32 else 3):
+                        self.tails.setdefault(key, []).append((name, k, skip))
+        for o in range(0, len(data) - self.WINDOW, self.STRIDE):
+            w = data[o:o + self.WINDOW]
+            if len(set(w)) >= 12:
+                self.windows.setdefault(w, (name, o))
+
+    def family(self, name, k):
+        """The class an export of a script package belongs to (itself when it is one, else its outermost class)
+        and that class's exports by their first four bytes, larger ones first: (class index, {bytes: [index]});
+        or None."""
+        key = (name, k)
+        if key not in self._family_of:
+            data, pkg = self.packages[name]
+            cls = None
+            ref = k + 1
+            while ref > 0:
+                if pkg.export_class(ref - 1) == 'Class':
+                    cls = ref - 1
+                ref = pkg.exports[ref - 1].pkg
+            self._family_of[key] = cls
+            if cls is not None and (name, cls) not in self._families:
+                members = [cls]
+                for j, e in enumerate(pkg.exports):
+                    ref = e.pkg
+                    while ref > 0 and ref - 1 != cls:
+                        ref = pkg.exports[ref - 1].pkg
+                    if ref > 0 and e.size:
+                        members.append(j)
+                index = {}
+                for j in sorted(members, key=lambda j: -pkg.exports[j].size):
+                    e = pkg.exports[j]
+                    if e.size >= 4:
+                        index.setdefault(data[e.offset:e.offset + 4], []).append(j)
+                self._families[(name, cls)] = index
+        cls = self._family_of[key]
+        return None if cls is None else (cls, self._families[(name, cls)])
+
+    def contains(self, chunk):
+        return any(data.find(chunk) >= 0 for data, _ in self.packages.values())
+
+    def header(self, name):
+        """The bytes a linker reads first from a package: summary and names, then imports and exports."""
+        data, pkg = self.packages[name]
+        r = Reader(data)
+        ue2fmt.read_summary(r)
+        return data, r.p
+
+
+class Types:
+    """What the tags of an object need from its class to be walked for object references: the class hierarchy
+    and the element kind of every array property (UArrayProperty's Inner), from the script packages."""
+
+    BINARY = {'vector': 12, 'rotator': 12, 'color': 4}     # structs serialised as binary inside tags
+    SIZES = {'ByteProperty': 1, 'IntProperty': 4, 'FloatProperty': 4}
+
+    def __init__(self):
+        self.supers = {}        # class name (lower case) -> super class name (lower case)
+        self.arrays = {}        # (owner name, property name) lower case -> (inner kind, struct name or None)
+
+    def add(self, pkg):
+        exports = pkg.exports
+        inner = {}
+        for i, e in enumerate(exports):
+            if e.pkg > 0:
+                inner.setdefault(e.pkg - 1, i)
+        for i, e in enumerate(exports):
+            cls = pkg.export_class(i)
+            if cls == 'Class' and e.sup:
+                self.supers[pkg.name(e.name).lower()] = pkg.ref_path(e.sup).rsplit('.', 1)[-1].lower()
+            elif cls == 'ArrayProperty' and e.pkg > 0 and i in inner:
+                j = inner[i]
+                kind = pkg.export_class(j)
+                struct_name = None
+                if kind == 'StructProperty':
+                    struct_name = self._struct_of(pkg, j)
+                owner = pkg.name(exports[e.pkg - 1].name).lower()
+                self.arrays[(owner, pkg.name(e.name).lower())] = (kind, struct_name)
+
+    @staticmethod
+    def _struct_of(pkg, j):
+        """The struct of a StructProperty export: UField (super, next), u16 ArrayDim, u32 flags, the category,
+        the u16 RepOffset of a replicated property (CPF_Net), then the struct."""
+        e = pkg.exports[j]
+        try:
+            r = Reader(e.data, uc2xpkg.object_head_end(e.data, e.flags, pkg))
+            r.index()
+            r.index()
+            r.u16()
+            flags = r.u32()
+            r.index()
+            if flags & 0x20:
+                r.u16()
+            return pkg.ref_path(r.index()).rsplit('.', 1)[-1].lower()
+        except (FormatError, IndexError):
+            return None
+
+    def array(self, owner, prop):
+        """(inner kind, struct name) of an array property of class or struct owner (its supers searched too)."""
+        seen = 0
+        while owner and seen < 64:
+            got = self.arrays.get((owner, prop))
+            if got is not None:
+                return got
+            owner = self.supers.get(owner)
+            seen += 1
+        return None
+
+
+def tag_refs(pkg, types, cls, data, pos, end, out):
+    """The object references among the tags at data[pos:end] of an object of class cls, in reading order, appended
+    to out: object properties and arrays of objects (struct values, binary in this format, are not read). Returns
+    the end of the tags."""
+    prof = pkg.profile
+    none = pkg.none_index()
+    r = Reader(data, pos, end)
+    while True:
+        t = prof.tag(r, pkg, none)
+        if t.last:
+            return r.p
+        if t.type == ue2fmt.BOOL:
+            continue
+        v = Reader(data, t.value_at, t.end)
+        r.take(t.size)
+        if t.type in (ue2fmt.OBJECT, ue2fmt.CLASS):
+            out.append(prof.read_index(v))
+        elif t.type == ue2fmt.ARRAY and types is not None:
+            # struct values are binary (UStruct::SerializeBin): arrays of them are passed over, like struct tags
+            kind = types.array(cls, t.name(pkg).lower())
+            if kind is None or kind[0] == 'StructProperty':
+                continue
+            kind = kind[0]
+            try:
+                for _ in range(v.index()):
+                    if kind in ('ObjectProperty', 'ClassProperty'):
+                        out.append(prof.read_index(v))
+                    elif kind in Types.SIZES:
+                        v.take(Types.SIZES[kind])
+                    elif kind == 'NameProperty':
+                        v.index()
+                    elif kind == 'StrProperty':
+                        n = v.index()
+                        v.take(n if n >= 0 else -2 * n)
+                    else:
+                        break
+            except FormatError:
+                pass
+
+
+def level_refs(pkg, data, flags):
+    """What ULevel::Serialize refers to: ULevelBase's actors (count, max, the actors) and URL, then the Model,
+    ApproxTime, FirstDeleted and the text blocks."""
+    prof = pkg.profile
+    r = Reader(data, uc2xpkg.object_head_end(data, flags, pkg))
+    n = r.count()
+    r.i32()
+    out = [prof.read_index(r) for _ in range(n)]
+    for _ in range(4):
+        _skip_fstring(r, pkg)
+    for _ in range(prof.read_index(r) if prof.family == 'ue2-ut' else r.count()):
+        _skip_fstring(r, pkg)
+    r.i32()
+    r.i32()
+    model = prof.read_index(r)
+    out.append(model)
+    try:
+        r.take(4)
+        out.append(prof.read_index(r))
+        for _ in range(16):
+            out.append(prof.read_index(r))
+    except FormatError:
+        pass
+    return out, model
+
+
+class Matcher:
+    """Consumes a stream's reads from known packages (Known), keeping the exports a nested preload suspended."""
+
+    def __init__(self, known, d):
+        self.known, self.d = known, d
+        self.open = []          # [name, data, member position, export start, export end]
+        self._next = self._keys = None   # the open exports' next bytes, for resume()
+        self._family_keys = None
+        self.bytes = 0
+        self.families = []      # (package, class export) of the script classes being read, latest last
+        self.searched = 0       # the window search has looked at every stream position below this
+        self.hit = None         # (stream position, member data, member position) of the next window run
+
+    def _follow(self, p, item):
+        """Advance through one open export from stream position p: (new p, whether it is finished)."""
+        name, b, m, start, end = item
+        d = self.d
+        while True:
+            n = common(d, p, b, m, end - m)
+            p += n
+            m += n
+            self.bytes += n
+            if m >= end:
+                item[2] = m
+                return p, True
+            jump = self._jump(p, b, m, start, end)
+            if jump is None:
+                item[2] = m
+                return p, False
+            p, m = jump
+
+    def _jump(self, p, b, m, start, end):
+        """At a mismatch: a re-read of the last bytes (the stream repeats them, a script token read twice), or a
+        lazy array the loader skipped (an i32 SeekPos just behind, the stream going on at its target).
+        (stream position, member position) or None."""
+        d = self.d
+        if m > start and d[p] == b[m - 1]:
+            return p + 1, m
+        for k in (2, 3, 4):
+            if m - k >= start and d[p:p + k] == b[m - k:m] and common(d, p + k, b, m, 4) >= min(2, end - m):
+                return p + k, m
+        best = None
+        for back in range(4, 12):
+            at = m - back
+            if at < start:
+                break
+            v, = struct.unpack_from('<i', b, at)
+            if at + 4 < v <= end:
+                q = p - (back - 4)
+                n = common(d, q, b, v, 64)
+                if n >= min(8, end - v) and (best is None or n > best[0]):
+                    best = (n, q, v)
+        return None if best is None else (best[1], best[2])
+
+    def resume(self, p):
+        """Stream position after continuing a suspended export at p (innermost first), or p."""
+        key = self.d[p:p + 8]
+        if self._next is None or len(self._next) != len(self.open) or any(
+                a is not b or a[2] != m for a, (b, m) in zip(self.open, self._next)):
+            self._next = [(item, item[2]) for item in self.open]
+            self._keys = {}
+            for item in self.open:
+                b, m = item[1], item[2]
+                self._keys.setdefault(b[m:m + 4], None)
+                self._keys.setdefault(b[m - 1:m + 3] if m > item[3] else b'', None)
+        if key[:4] not in self._keys and key[1:5] not in self._keys:
+            return p
+        for k in range(len(self.open) - 1, -1, -1):
+            item = self.open[k]
+            left = item[4] - item[2]
+            if len(set(key)) < 4 and left > 8:
+                continue
+            at = p
+            if item[1][item[2]:item[2] + min(8, left)] != key[:left]:
+                # the resumed read can start with the last byte read again
+                if item[2] <= item[3] or self.d[p] != item[1][item[2] - 1] or \
+                        item[1][item[2]:item[2] + 8] != self.d[p + 1:p + 1 + min(8, left)]:
+                    continue
+                at = p + 1
+            q, done = self._follow(at, item)
+            if done:
+                del self.open[k]
+            return q
+        return p
+
+    def start(self, p):
+        """Stream position after an export that starts at p (its first K bytes), or p."""
+        cands = self.known.starts.get(self.d[p:p + Known.K])
+        if not cands:
+            return p
+        best = None
+        for name, k in cands:
+            b, pkg = self.known.packages[name]
+            e = pkg.exports[k]
+            n = common(self.d, p, b, e.offset, e.size)
+            if best is None or n > best[0]:
+                best = (n, name, b, e)
+        n, name, b, e = best
+        if n < min(Known.K, e.size) or n < e.size and len(set(self.d[p:p + Known.K])) < 6:
+            return p
+        return self._take(p, name, b, e, e.offset)
+
+    def _take(self, p, name, b, e, at):
+        """Follow export e of package name from member position at, from stream position p; a script class's
+        exports become candidates (family)."""
+        pkg = self.known.packages[name][1]
+        k = e.index
+        fam = self.known.family(name, k)
+        if fam is not None:
+            key = (name, fam[0])
+            if key in self.families:
+                self.families.remove(key)
+            self.families.append(key)
+            del self.families[:-8]
+        item = [name, b, at, e.offset, e.offset + e.size]
+        q, done = self._follow(p, item)
+        if not done:
+            self.open.append(item)
+            del self.open[:-64]
+        return q
+
+    def family(self, p):
+        """Stream position after an export of a script class being loaded (one whose other exports were just
+        read), matched whole however small, or p."""
+        d = self.d
+        if self._family_keys is None or self._family_keys[0] != self.families:
+            keys = set()
+            for name, cls in self.families:
+                keys.update(self.known._families[(name, cls)])
+            self._family_keys = (list(self.families), keys)
+        key = d[p:p + 4]
+        if key not in self._family_keys[1]:
+            return p
+        for name, cls in reversed(self.families):
+            b, pkg = self.known.packages[name]
+            for j in self.known._families[(name, cls)].get(key, ()):
+                e = pkg.exports[j]
+                if d[p:p + e.size] == b[e.offset:e.offset + e.size]:
+                    self.bytes += e.size
+                    return p + e.size
+        return p
+
+    def tail(self, p):
+        """Stream position after the rest of an export whose first bytes were read before (a nested preload came
+        between), or p: the rest must run to the export's end or 16 bytes."""
+        cands = self.known.tails.get(self.d[p:p + 8])
+        if not cands:
+            return p
+        best = None
+        for name, k, skip in cands:
+            b, pkg = self.known.packages[name]
+            e = pkg.exports[k]
+            n = common(self.d, p, b, e.offset + skip, e.size - skip)
+            whole = n == e.size - skip
+            if (whole or n >= 16 and e.size > 32) and (best is None or n > best[0]):
+                best = (n, name, b, e, skip)
+        if best is None:
+            return p
+        n, name, b, e, skip = best
+        return self._take(p, name, b, e, e.offset + skip)
+
+    def window(self, p, limit):
+        """Stream position after a run of known bytes found by window that starts at p, or p. The positions
+        searched are remembered, so a stream is searched once."""
+        d, W = self.d, Known.WINDOW
+        if self.hit is not None and self.hit[0] < p:
+            self.hit = None
+        if self.hit is None and d[p:p + W] in self.known.windows:
+            self.searched = min(self.searched, p)
+        if self.hit is None:
+            for q in range(max(p, self.searched), min(limit, p + Known.STRIDE)):
+                found = self.known.windows.get(d[q:q + W])
+                if found is None:
+                    continue
+                name, o = found
+                b, _ = self.known.packages[name]
+                back = 0
+                while q - back > p and o - back > 0 and d[q - back - 1] == b[o - back - 1]:
+                    back += 1
+                self.hit = (q - back, b, o - back)
+                break
+            self.searched = max(self.searched, min(limit, p + Known.STRIDE))
+        if self.hit is None or self.hit[0] != p:
+            return p
+        _, b, o = self.hit
+        self.hit = None
+        n = common(d, p, b, o, len(b) - o)
+        self.bytes += n
+        return p + n
+
+    def state(self):
+        return ([list(item) for item in self.open], list(self.families), self.searched, self.hit, self.bytes)
+
+    def restore(self, state):
+        self.open = [list(item) for item in state[0]]
+        self.families = list(state[1])
+        self.searched, self.hit, self.bytes = state[2], state[3], state[4]
+
+    def long_run(self, p, n=32):
+        """Whether at least n known bytes surely start at p: a suspended export going on, an export starting, or a
+        window of a package. Nothing changes."""
+        d = self.d
+        key = d[p:p + 8]
+        for item in self.open:
+            if item[4] - item[2] >= n and item[1][item[2]:item[2] + 8] == key and \
+                    common(d, p, item[1], item[2], n) >= n:
+                return True
+        for name, k in self.known.starts.get(d[p:p + Known.K], ()):
+            b, pkg = self.known.packages[name]
+            e = pkg.exports[k]
+            if common(d, p, b, e.offset, min(n, e.size)) >= min(n, e.size) and e.size >= Known.K:
+                return True
+        return d[p:p + Known.WINDOW] in self.known.windows
+
+    def consume(self, p, limit):
+        """Stream position after the known reads at p (resumed, started or found by window), or p."""
+        q = self.resume(p)
+        if q == p:
+            q = self.start(p)
+        if q == p:
+            q = self.tail(p)
+        if q == p:
+            q = self.family(p)
+        if q == p:
+            q = self.window(p, limit)
+        return q
+
+    def suspended(self, n):
+        """Drops the suspended exports beyond the n innermost (a resume that never came)."""
+        del self.open[:-n]
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Package headers in a stream
+# ---------------------------------------------------------------------------------------------------------------
+class Header:
+    """A package's summary and tables as a stream holds them: pkg (uc2xpkg.Package, no export data), start and end
+    of the recorded copies, the file offset of its first export data (the end of its names)."""
+
+    def __init__(self, pkg, start, end, copies, names_end):
+        self.pkg, self.start, self.end, self.copies, self.names_end = pkg, start, end, copies, names_end
+
+
+def read_header(d, at):
+    """The package header at d[at] (summary, names, imports, exports read in a row), or None."""
+    try:
+        r = Reader(d, at)
+        ver, lic, flags, counts, guid, gens = ue2fmt.read_summary(r)
+        nc, no, ec, eo, ic, io = counts
+        if not (0 < nc < 200000 and 0 <= ec < 200000 and 0 <= ic < 200000 and r.p - at == no):
+            return None
+        pkg = Package()
+        pkg.version, pkg.licensee, pkg.flags, pkg.guid, pkg.gens = ver, lic, flags, guid, gens
+        pkg._read_names(r, nc)
+        names_end = r.p - at
+        pkg._read_imports(r, ic)
+        pkg._read_exports(r, ec)
+    except (FormatError, UnicodeDecodeError, struct.error, ValueError):
+        return None
+    for e in pkg.exports:
+        e.data = None
+    one = r.p - at
+    copies = 1
+    # the quick MD5 reads the summary and names, then the imports and exports, again
+    if pkg.profile.family == 'ue2-ut' and d[r.p:r.p + one] == d[at:at + one]:
+        copies = 2
+    return Header(pkg, at, at + copies * one, copies, names_end)
+
+
+def find_headers(d, start, end):
+    """Every package header in d[start:end] (positions of the package tag whose tables parse)."""
+    out = []
+    at = d.find(TAG, start, end)
+    while at >= 0:
+        h = read_header(d, at)
+        if h is not None:
+            out.append(h)
+            at = d.find(TAG, h.end, end)
+        else:
+            at = d.find(TAG, at + 1, end)
+    return out
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Exports of the packages only the stream holds
+# ---------------------------------------------------------------------------------------------------------------
+class Cut:
+    """An export cut from the stream: its rebuilt data, the lazy fields in it, the stream bytes it took, the bytes
+    of the arrays the stream skipped, the objects it refers to that the loader created (for the order the others
+    come in)."""
+
+    def __init__(self, data, lazy, taken, skipped, refs=()):
+        self.data, self.lazy, self.taken, self.skipped, self.refs = data, lazy, taken, skipped, refs
+
+
+def lazy_texture(d, p, head, e):
+    """A texture at stream position p (its tags end head bytes in): its mips, those below the LOD skipped (an i32
+    SeekPos only), the others read (SeekPos, compact count, bytes), each followed by USize, VSize, UBits, VBits.
+    The LOD is the one whose mips account for the export's SerialSize. A Cut or None."""
+    r = Reader(d, p + head)
+    try:
+        n = r.index()
+    except FormatError:
+        return None
+    if not 0 <= n <= 16:
+        return None
+    mips_at = r.p
+    for lod in range(n + 1):
+        try:
+            r = Reader(d, mips_at)
+            out = bytearray(d[p:mips_at])
+            lazy = []
+            skipped = 0
+            ok = True
+            for k in range(n):
+                field = r.p
+                v = r.i32()
+                orig_after = e.offset + (r.p - p) + skipped
+                at = len(out)
+                lazy.append(at)
+                if k < lod:
+                    if v - orig_after <= 0:
+                        ok = False
+                        break
+                    skipped += v - orig_after
+                    out += b'\0\0\0\0\0'
+                else:
+                    cnt_at = r.p
+                    r.take(r.index())
+                    if v != orig_after + (r.p - cnt_at):
+                        ok = False
+                        break
+                    out += d[field:r.p]
+                struct.pack_into('<i', out, at, len(out))
+                out += r.take(10)
+            if ok and (r.p - p) + skipped == e.size:
+                return Cut(bytes(out), lazy, r.p - p, skipped)
+        except FormatError:
+            continue
+    return None
+
+
+def staticmesh_layout(d, at, end, prof):
+    """Unreal Championship's UStaticMesh::Serialize after the tags at d[at]: UPrimitive's box and sphere,
+    Sections (14 bytes each), BoundingBox, two vectors, VertexStream (24 bytes a vertex), ColorStream, AlphaStream
+    (4 bytes), UVStreams (8 bytes a UV, CoordinateIndex), IndexBuffer, WireframeIndexBuffer (2 bytes), each stream
+    with its i32 Revision, CollisionModel, CollisionTriangles (72 bytes), CollisionNodes (20 bytes), then the
+    RawTriangles SeekPos. Returns (offset of the SeekPos, CollisionModel reference)."""
+    r = Reader(d, at, end)
+    r.take(41)
+    r.take(14 * r.index())
+    r.take(25 + 24)
+    r.take(24 * r.index())
+    r.i32()
+    for _ in range(2):
+        r.take(4 * r.index())
+        r.i32()
+    for _ in range(r.index()):
+        r.take(8 * r.index())
+        r.take(8)
+    for _ in range(2):
+        r.take(2 * r.index())
+        r.i32()
+    model = prof.read_index(r)
+    r.take(72 * r.index())
+    r.take(20 * r.index())
+    return r.p, model
+
+
+def staticmesh_tail(d, at, end, prof):
+    """After RawTriangles: InternalVersion, MaxSmoothingAngles (floats), KPhysicsProps. Returns
+    (its end, KPhysicsProps reference)."""
+    r = Reader(d, at, end)
+    if r.i32() != STATICMESH_VERSION:
+        raise FormatError('static mesh version')
+    r.take(4 * r.index())
+    return r.p, prof.read_index(r)
+
+
+def lazy_staticmesh(d, p, e, pkg, head, limit):
+    """A static mesh at stream position p (its tags end head bytes in). Its RawTriangles is a lazy array the
+    loader skips: the stream has the SeekPos, the file offset of the tail, and then the tail. A Cut or None."""
+    O, S = e.offset, e.size
+    prof = pkg.profile
+    try:
+        k, model = staticmesh_layout(d, p + head, min(limit, p + S), prof)
+        v, = struct.unpack_from('<i', d, k)
+        rel = k - p
+        if not O + rel + 4 <= v <= O + S:
+            return None
+        end, kprops = staticmesh_tail(d, k + 4, min(limit, k + 4 + O + S - v), prof)
+    except (FormatError, struct.error):
+        return None
+    if end - (k + 4) != O + S - v:
+        return None
+    skipped = v - (O + rel + 4)
+    data = d[p:k] + struct.pack('<i', rel + 5) + b'\0' + d[k + 4:end]
+    return Cut(data, [rel], end - p, skipped, (model, kprops))
+
+
+def model_polys_ref(d, at, end, prof):
+    """Unreal Championship's UModel::Serialize after the tags at d[at], up to its Polys reference: UPrimitive's box
+    and sphere, Vectors and Points (12 bytes each), Nodes (FBspNode: plane, zone mask, flags, five compact indices,
+    the exclusive sphere, zones, vertex count, leaves, section, first vertex, light map), Surfs (FBspSurf: material,
+    flags, four compact indices, brush poly, actor, plane, light map scale), Verts (two compact indices),
+    NumSharedSides, the zones (actor, connectivity, visibility, last render time). Returns (offset after the
+    reference, the reference)."""
+    r = Reader(d, at, end)
+    idx = prof.read_index
+    r.take(41)
+    r.take(12 * r.index())
+    r.take(12 * r.index())
+    for _ in range(r.index()):
+        r.take(25)
+        for _ in range(7):
+            r.index()
+        r.take(16 + 3 + 8 + 12)
+    for _ in range(r.index()):
+        idx(r)
+        r.take(4)
+        for _ in range(5):
+            r.index()
+        idx(r)
+        r.take(20)
+    for _ in range(r.index()):
+        r.index()
+        r.index()
+    r.i32()
+    nz = r.i32()
+    if not 0 <= nz <= 64:
+        raise FormatError('%d zones' % nz)
+    for _ in range(nz):
+        idx(r)
+        r.take(20)
+    ref = idx(r)
+    return r.p, ref
+
+
+def lazy_bytes(data, offset, skip=()):
+    """The lazy byte arrays (TLazyArray<BYTE>: light maps, mips, sound data) in an export's data read whole, whose
+    data offset in the package file was offset: an i32 SeekPos, then a compact count and that many bytes, the SeekPos
+    being the file offset of their end. Each SeekPos is made relative to the export's start; returns (data, their
+    positions). skip: positions already known."""
+    out = bytearray(data)
+    found = []
+    k = 0
+    n = len(data) - 5
+    known = set(skip)
+    while k < n:
+        if k in known:
+            k += 4
+            continue
+        v = struct.unpack_from('<i', data, k)[0] - offset
+        if k + 5 <= v <= len(data):
+            try:
+                r = Reader(data, k + 4)
+                count = r.index()
+            except FormatError:
+                count = -1
+            if count >= 0 and r.p + count == v:
+                struct.pack_into('<i', out, k, v)
+                found.append(k)
+                k = v
+                continue
+        k += 1
+    return bytes(out), found
+
+
+def primitive_ok(d, at, end):
+    """UPrimitive's BoundingBox (two vectors and a valid byte) and BoundingSphere at d[at]: plausible numbers."""
+    if at + 41 > min(end, len(d)):
+        return False
+    box = struct.unpack_from('<6f', d, at)
+    valid = d[at + 24]
+    sphere = struct.unpack_from('<4f', d, at + 25)
+    if valid not in (0, 1) or any(not -1e7 < v < 1e7 for v in box + sphere) or sphere[3] < 0:
+        return False
+    return not valid or all(box[k] <= box[k + 3] for k in range(3))
+
+
+class StreamPackage:
+    """A package the stream holds: its header and what was cut of its exports."""
+
+    def __init__(self, header, name):
+        self.header, self.name = header, name
+        self.pkg = header.pkg
+        self.cuts = {}          # export index -> Cut
+        self.order = []         # export indices in the order the stream holds them
+        self._paths = self._sizes = self._offsets = None
+
+    def find(self, path, cls):
+        """The export of this package at path (names below the package) of class cls: (self, index) or None."""
+        if self._paths is None:
+            pkg = self.pkg
+            self._paths = {}
+            for i in range(len(pkg.exports)):
+                self._paths.setdefault((pkg.export_path(i).lower(), pkg.export_class(i).lower()), i)
+        i = self._paths.get(('.'.join(path).lower(), cls.lower()))
+        return None if i is None else (self, i)
+
+    def by_size(self, size, flags):
+        """The loadable tags-only exports of this size, with or without a state frame, in table order."""
+        if self._sizes is None:
+            pkg = self.pkg
+            self._sizes = {}
+            for i, e in enumerate(pkg.exports):
+                if e.runtime() and e.size and pkg.export_class(i) not in NATIVE:
+                    self._sizes.setdefault((e.size, e.flags & ue2fmt.RF_HasStack), []).append(i)
+        return self._sizes.get((size, flags & ue2fmt.RF_HasStack), ())
+
+    def at_offset(self, v):
+        """The export whose data holds file offset v (its end included), or None."""
+        if self._offsets is None:
+            self._offsets = sorted((e.offset, i) for i, e in enumerate(self.pkg.exports) if e.size)
+        k = bisect.bisect_left(self._offsets, (v, -1)) - 1
+        if k < 0:
+            return None
+        o, i = self._offsets[k]
+        return i if o < v <= o + self.pkg.exports[i].size else None
+
+
+class Replay:
+    """The cut of one stream: the loader's order replayed over the recorded bytes. UGameEngine::LoadMap loads
+    the level's Level; serialising an object creates the objects it refers to (CreateExport, outers first), and
+    UObject::EndLoad loads them in the order they were created; a Level preloads its Model last, a Model its Polys.
+    The front of that queue is looked for at each position; an export the queue does not name (a reference in
+    native data the replay does not read) is recognised by its data: a tags-only export by its size, a static
+    mesh or a texture by the file offset its first lazy array's SeekPos gives."""
+
+    PENDING = 24        # how far into the queue of created objects a start is looked for
+
+    def __init__(self, d, start, end, known, packages, headers):
+        self.d, self.start, self.end, self.known = d, start, end, known
+        self.packages = packages
+        self.heads = {h.start: h for h in headers}
+        self.matcher = Matcher(known, d)
+        self._heads_at, self._heads = None, {}
+        self.by_name = {}
+        for sp in self.packages:
+            root = sp.name.replace('\\', '/').rsplit('/', 1)[-1].rsplit('.', 1)[0].lower()
+            self.by_name[root] = sp
+        self.pending = []       # (StreamPackage, export index) the loader created and has not loaded yet
+        self.passed = []        # queued exports found nowhere the queue said
+        self.recognised = []    # (package name, export index) found by their data, not by the queue
+        self.unexplained = []
+        self.ambiguous = []
+        self.missing = []
+
+    # -- one export
+    def cut(self, sp, i, p, pieced=True):
+        """Export i of sp at p: a Cut, or None when its data does not start here. Nested preloads (a Model's
+        Polys) are cut too; pieced: a tags-only export's tags may be interrupted by other reads (_interrupted)."""
+        pkg = sp.pkg
+        e = pkg.exports[i]
+        if p + 1 > self.end:
+            return None
+        head = self.head_at(sp, e.flags, p)
+        cls = pkg.export_class(i)
+        if cls not in NATIVE:
+            if head == e.size and p + e.size <= self.end:
+                return Cut(self.d[p:p + e.size], [], e.size, 0)
+            if pieced and (head is None or head > e.size) and self._starts_like(sp, i, p):
+                return self._interrupted(sp, i, p)
+            return None
+        if head is None or head > e.size:
+            return None
+        if cls in ('StaticMesh', 'Model') and not primitive_ok(self.d, p + head, p + e.size):
+            return None
+        if cls in TEXTURES:
+            return lazy_texture(self.d, p, head, e)
+        if cls == 'StaticMesh':
+            return lazy_staticmesh(self.d, p, e, pkg, head, self.end)
+        if cls == 'Model':
+            return self._model(sp, i, p, head)
+        if cls == 'Level':
+            return self._level(sp, i, p, head)
+        if p + e.size > self.end:
+            return None
+        return Cut(self.d[p:p + e.size], [], e.size, 0)
+
+    def _model(self, sp, i, p, head):
+        """A Model: its data up to its Polys reference (model_polys_ref), then the Polys when the reference
+        preloaded it there, then the rest of its data."""
+        pkg = sp.pkg
+        e = pkg.exports[i]
+        d = self.d
+        try:
+            q, ref = model_polys_ref(d, p + head, min(self.end, p + e.size), pkg.profile)
+        except FormatError:
+            return None
+        j = ref - 1
+        if 0 < ref <= len(pkg.exports) and j not in sp.cuts and pkg.exports[j].runtime() and pkg.exports[j].size:
+            pe = pkg.exports[j]
+            polys = self.cut(sp, j, q)
+            rest = e.size - (q - p)
+            if polys is None or polys.taken != pe.size or q + pe.size + rest > self.end:
+                return None
+            self.take(sp, j, polys)
+            return Cut(d[p:q] + d[q + pe.size:q + pe.size + rest], [], e.size + pe.size, 0)
+        if p + e.size > self.end:
+            return None
+        return Cut(d[p:p + e.size], [], e.size, 0)
+
+    def head_at(self, sp, flags, p):
+        """The length of a state frame (flags) and tags of sp's at p, checked against its tables, or None;
+        remembered for the position."""
+        if self._heads_at != p:
+            self._heads_at, self._heads = p, {}
+        key = (id(sp), flags & ue2fmt.RF_HasStack)
+        if key not in self._heads:
+            self._heads[key] = uc2xpkg.check_object_head(self.d, flags, sp.pkg, p, self.end - p)
+        return self._heads[key]
+
+    def _starts_like(self, sp, i, p):
+        """Whether export i's state frame and first two tags parse at p (remembered for the position)."""
+        pkg = sp.pkg
+        flags = pkg.exports[i].flags
+        key = ('starts', id(sp), flags & ue2fmt.RF_HasStack)
+        self.head_at(sp, flags, p)
+        if key not in self._heads:
+            try:
+                it = ue2fmt.tags(pkg, self.d, flags, p, self.end, strict=True)
+                for _ in range(2):
+                    next(it)
+                self._heads[key] = True
+            except (FormatError, StopIteration):
+                self._heads[key] = False
+        return self._heads[key]
+
+    def skip_known(self, x):
+        """Stream position after the reads of known packages (and package headers) at x."""
+        while x < self.end:
+            h = self.heads.get(x)
+            q = h.end if h is not None else self.matcher.consume(x, self.end)
+            if q == x:
+                return x
+            x = q
+        return x
+
+    def _interrupted(self, sp, i, p):
+        """A tags-only export whose tags a nested load interrupted: after a tag that does not parse, the reads of
+        known packages there are passed over and the tags go on. The tags must account for SerialSize exactly. A
+        Cut or None."""
+        pkg = sp.pkg
+        e = pkg.exports[i]
+        d = self.d
+        prof = pkg.profile
+        none = pkg.none_index()
+        saved = self.matcher.state()
+        try:
+            r = Reader(d, p, self.end)
+            prof.skip_frame(r, e.flags, pkg, strict=True)
+            data = bytearray(d[p:r.p])
+            x = r.p
+            skipped = False
+            while True:
+                try:
+                    rr = Reader(d, x, self.end)
+                    t = prof.tag(rr, pkg, none, strict=True)
+                    if not t.last:
+                        if t.type == 0:
+                            raise FormatError('tag type 0')
+                        rr.take(0 if t.type == ue2fmt.BOOL else t.size)
+                    if len(data) + rr.p - x > e.size:
+                        raise FormatError('past SerialSize')
+                except FormatError:
+                    q = self.skip_known(x) if len(data) > 0 else x
+                    if q == x or skipped and q - x < 2:
+                        raise
+                    x = q
+                    skipped = True
+                    continue
+                skipped = False
+                data += d[x:rr.p]
+                x = rr.p
+                if t.last:
+                    break
+        except FormatError:
+            self.matcher.restore(saved)
+            return None
+        if len(data) != e.size:
+            self.matcher.restore(saved)
+            return None
+        return Cut(bytes(data), [], x - p, 0)
+
+    def _level(self, sp, i, p, head):
+        """A Level: its tags, its actor count twice, the actors, then its URL and the rest (level_refs). Creating
+        each actor loads its class first, so reads of the script packages come between the actors: they are passed
+        over where a known read surely starts. The actors must be distinct and the whole must account for
+        SerialSize."""
+        pkg = sp.pkg
+        e = pkg.exports[i]
+        prof = pkg.profile
+        d = self.d
+        saved = self.matcher.state()
+        try:
+            r = Reader(d, p + head, self.end)
+            n = r.i32()
+            if r.i32() != n or not 0 <= n < 65536:
+                return None
+            data = bytearray(d[p:r.p])
+            x = r.p
+            seen = set()
+            for k in range(n):
+                if k and self.matcher.long_run(x, 12):
+                    x = self.skip_known(x)
+                rr = Reader(d, x, self.end)
+                ref = prof.read_index(rr)
+                if ref and (ref in seen or not 0 < ref <= len(pkg.exports)):
+                    raise FormatError('actor %d' % ref)
+                seen.add(ref)
+                data += d[x:rr.p]
+                x = rr.p
+            if self.matcher.long_run(x, 12):
+                x = self.skip_known(x)
+            tail = Reader(d, x, self.end)
+            for _ in range(4):
+                _skip_fstring(tail, pkg)
+            for _ in range(prof.read_index(tail)):
+                _skip_fstring(tail, pkg)
+            tail.take(8)
+            model = prof.read_index(tail)
+            if not 0 < model <= len(pkg.exports) or pkg.export_class(model - 1) != 'Model':
+                raise FormatError('no Model')
+            tail.take(4)
+            for _ in range(17):
+                prof.read_index(tail)
+            for _ in range(2 * prof.read_index(tail)):
+                _skip_fstring(tail, pkg)
+            data += d[x:tail.p]
+            if len(data) != e.size:
+                raise FormatError('%d bytes of %d' % (len(data), e.size))
+        except FormatError:
+            self.matcher.restore(saved)
+            return None
+        return Cut(bytes(data), [], tail.p - p, 0)
+
+    def take(self, sp, i, c):
+        if sp.pkg.export_class(i) not in TEXTURES + ('StaticMesh',):
+            # SeekPos fields of lazy arrays read whole are file offsets of the package the stream came from
+            c.data, found = lazy_bytes(c.data, sp.pkg.exports[i].offset, c.lazy)
+            c.lazy = sorted(set(c.lazy) | set(found))
+        sp.cuts[i] = c
+        sp.order.append(i)
+        if (sp, i) in self.pending:
+            self.pending.remove((sp, i))
+        pkg = sp.pkg
+        e = pkg.exports[i]
+        refs = []
+        try:
+            r = Reader(c.data)
+            if e.flags & ue2fmt.RF_HasStack:
+                refs += [pkg.profile.read_index(r), pkg.profile.read_index(r)]
+                r = Reader(c.data)
+                pkg.profile.skip_frame(r, e.flags)
+            end = tag_refs(pkg, self.known.types, pkg.export_class(i).lower(), c.data, r.p, len(c.data), refs)
+            cls = pkg.export_class(i)
+            if cls == 'Level':
+                refs += level_refs(pkg, c.data, e.flags)[0]
+            elif cls == 'TerrainInfo':
+                # ATerrainInfo::Serialize: Sectors first
+                r = Reader(c.data, end)
+                refs += [pkg.profile.read_index(r) for _ in range(r.index())]
+        except FormatError:
+            pass
+        for ref in list(refs) + list(c.refs):
+            self.create(sp, ref)
+
+    def create(self, sp, ref):
+        """The loader created the object ref of sp refers to: queue it (after its outers) when the stream holds it
+        and it is not loaded yet."""
+        target = self.resolve(sp, ref)
+        if target is None:
+            return
+        tsp, i = target
+        e = tsp.pkg.exports[i]
+        if not e.runtime() or i in tsp.cuts or (tsp, i) in self.pending:
+            return
+        if e.pkg > 0:
+            self.create(tsp, e.pkg)
+        if e.size:
+            self.pending.append((tsp, i))
+
+    def resolve(self, sp, ref):
+        """(package, export index) of a reference: an export of sp, or an import of an export of another package
+        the stream holds; None for the rest."""
+        pkg = sp.pkg
+        if ref > 0:
+            return (sp, ref - 1) if ref <= len(pkg.exports) else None
+        if ref == 0 or -ref > len(pkg.imports):
+            return None
+        path = pkg.ref_path(ref).split('.')
+        tsp = self.by_name.get(path[0].lower())
+        if tsp is None or tsp is sp:
+            return None
+        return tsp.find(path[1:], pkg.name(pkg.imports[-ref - 1][1]))
+
+    # -- the stream
+    def run(self):
+        level = self.packages[0] if self.packages else None
+        if level is not None:
+            for i, e in enumerate(level.pkg.exports):
+                if level.pkg.export_class(i) == 'Level' and e.runtime() and e.size:
+                    self.pending.append((level, i))
+        p = self.start
+        loose = None            # start of the bytes nothing explained so far
+        left = sum(1 for sp in self.packages for e in sp.pkg.exports if e.runtime() and e.size)
+        while p < self.end and left > sum(len(sp.cuts) for sp in self.packages):
+            h = self.heads.get(p)
+            if h is not None:
+                loose = self._settle(loose, p)
+                p = h.end
+                continue
+            if self.matcher.long_run(p):
+                q = self.matcher.consume(p, self.end)
+                if q > p:
+                    loose = self._settle(loose, p)
+                    p = q
+                    continue
+            found = None
+            for sp, i in self.pending[:self.PENDING]:
+                if sp.header.start > p:
+                    continue        # no export data before its package's linker read the tables
+                c = self.cut(sp, i, p)
+                if c is not None:
+                    found = (sp, i, c)
+                    break
+            if found is None:
+                # an export the queue passed over, read late
+                for sp, i in self.passed[-self.PENDING:]:
+                    if i not in sp.cuts:
+                        c = self.cut(sp, i, p, pieced=False)
+                        if c is not None:
+                            found = (sp, i, c)
+                            break
+            if found is None:
+                q = self.matcher.consume(p, self.end)
+                if q > p:
+                    loose = self._settle(loose, p)
+                    p = q
+                    continue
+                found = self.recognise(p)
+            if found is None:
+                if loose is None:
+                    loose = p
+                p += 1
+                continue
+            sp, i, c = found
+            loose = self._settle(loose, p)
+            if (sp, i) in self.pending:
+                # what the queue held before it was not where the loader would have read it
+                k = self.pending.index((sp, i))
+                self.passed.extend(self.pending[:k])
+                del self.pending[:k]
+            self.take(sp, i, c)
+            p += c.taken
+            if sp.pkg.export_class(i) == 'Level':
+                p = self._level_model(sp, i, p)
+        self._settle(loose, self.end)
+        for sp, i in self.passed + self.pending:
+            if i not in sp.cuts:
+                self.missing.append((sp.name, i))
+        return self
+
+    def _settle(self, start, end):
+        if start is not None and end > start:
+            self.unexplained.append((start, end))
+        return None
+
+    def _level_model(self, sp, i, p):
+        """After a Level's data: its Model, preloaded last."""
+        pkg = sp.pkg
+        try:
+            model = level_model_ref(sp.cuts[i].data, pkg.exports[i].flags, pkg)
+        except FormatError:
+            return p
+        if model > 0 and model - 1 not in sp.cuts and pkg.exports[model - 1].runtime():
+            c = self.cut(sp, model - 1, p)
+            if c is not None:
+                self.take(sp, model - 1, c)
+                return p + c.taken
+        return p
+
+    def recognise(self, p):
+        """An export at p the queue did not name, by its data: (package, index, Cut) or None."""
+        d = self.d
+        for sp in self.packages:
+            pkg = sp.pkg
+            if sp.header.start > p:
+                continue
+            for flags in (0, ue2fmt.RF_HasStack):
+                head = self.head_at(sp, flags, p)
+                if head is None:
+                    continue
+                found = None
+                for i in sp.by_size(head, flags):
+                    if i not in sp.cuts:
+                        c = self.cut(sp, i, p, pieced=False)
+                        if c is not None:
+                            found = (sp, i, c)
+                            break
+                if found is None and not flags:
+                    found = self._by_offset(sp, p, head)
+                if found is not None:
+                    self.recognised.append((sp.name, found[1]))
+                    return found
+        return None
+
+    def _by_offset(self, sp, p, head):
+        """A static mesh or a texture at p, named by the file offset its first lazy array's SeekPos gives."""
+        d = self.d
+        pkg = sp.pkg
+        v = None
+        try:
+            if primitive_ok(d, p + head, self.end):
+                k, _ = staticmesh_layout(d, p + head, self.end, pkg.profile)
+                v, = struct.unpack_from('<i', d, k)
+                cls = ('StaticMesh',)
+        except (FormatError, struct.error):
+            v = None
+        if v is None:
+            try:
+                r = Reader(d, p + head, self.end)
+                if not 0 < r.index() <= 16:
+                    return None
+                v = r.i32()
+                cls = TEXTURES
+            except FormatError:
+                return None
+        i = sp.at_offset(v)
+        if i is None or i in sp.cuts or pkg.export_class(i) not in cls:
+            return None
+        c = self.cut(sp, i, p)
+        return None if c is None else (sp, i, c)
+
+
+def level_model_ref(data, flags, pkg):
+    """ULevel::Serialize's Model reference."""
+    return level_refs(pkg, data, flags)[1]
+
+
+def _skip_fstring(r, pkg):
+    n = r.index() if pkg.profile.family == 'ue2-ut' else r.i32()
+    r.take(n if n >= 0 else -2 * n)
+
+
+# ---------------------------------------------------------------------------------------------------------------
+# Streams and their packages
+# ---------------------------------------------------------------------------------------------------------------
+class StreamResult:
+    """What one stream gave: its packages (name -> StreamPackage), the bytes matched, left unexplained."""
+
+    def __init__(self, path, stream, replay):
+        self.path, self.stream, self.replay = path, stream, replay
+        self.packages = {sp.name: sp for sp in replay.packages}
+
+
+def is_known(known, d, h):
+    """Whether a header in stream d is a known package's (its GUID and its summary and names)."""
+    name = known.guids.get(h.pkg.guid)
+    if name is None:
+        return False
+    data, _ = known.packages[name]
+    return data[:h.names_end] == d[h.start:h.start + h.names_end]
+
+
+def read_stream(path, known):
+    """Cut a stream into its packages (StreamResult)."""
+    s = xlin.Stream(path)
+    d = s.data
+    headers = find_headers(d, s.start, s.end)
+    if not headers:
+        raise FormatError('%s: no package in the stream' % path)
+    items = s.items()
+
+    def names(h):
+        """The archive path of a package from the directory: the item whose size the summary's export table
+        offset plus the export table's length gives."""
+        pkg = h.pkg
+        prof = pkg.profile
+        table = sum(len(prof.pack_export(e.cls, e.sup, e.pkg, e.name, e.flags, e.size, e.offset))
+                    for e in pkg.exports)
+        r = Reader(d, h.start)
+        counts = ue2fmt.read_summary(r)[3]
+        size = counts[3] + table
+        match = [it[0] for it in items if it[2] == size]
+        if len(match) == 1:
+            return match[0]
+        root = [nm for nm, _ in pkg.names]
+        return '?%d:%s' % (size, s.url or root[0])
+    packages = [StreamPackage(h, names(h)) for h in headers if not is_known(known, d, h)]
+    replay = Replay(d, s.start, s.end, known, packages, headers).run()
+    return StreamResult(path, s, replay)
+
+
+def main(argv):
+    if len(argv) < 2:
+        print(__doc__.strip())
+        return 2
+    known = Known()
+    with xumd.Archive(argv[0]) as a:
+        for it in a.items:
+            known.add(it[0], a.read(it))
+    for path in argv[1:]:
+        res = read_stream(path, known)
+        rp = res.replay
+        print('%s: %d recorded bytes, %d known, %d unexplained in %d spans, %d missing' % (
+            path, res.stream.end - res.stream.start, rp.matcher.bytes, sum(b - a for a, b in rp.unexplained),
+            len(rp.unexplained), len(rp.missing)))
+        for name, sp in res.packages.items():
+            runtime = [i for i, e in enumerate(sp.pkg.exports) if e.runtime() and e.size]
+            print('  %s: %d of %d loadable exports, %d bytes' % (name, len(sp.cuts), len(runtime),
+                                                                 sum(c.taken for c in sp.cuts.values())))
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main(sys.argv[1:]))

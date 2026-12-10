@@ -54,7 +54,7 @@ def files_in(root, rel, ext):
 
 
 class Export:
-    __slots__ = ('cls', 'sup', 'pkg', 'name', 'flags', 'size', 'offset', 'data', 'lin', 'lazy')
+    __slots__ = ('cls', 'sup', 'pkg', 'name', 'flags', 'size', 'offset', 'data', 'lin', 'lazy', 'index')
 
     def __init__(self, cls, sup, pkg, name, flags, size, offset, data=None):
         self.cls, self.sup, self.pkg, self.name, self.flags = cls, sup, pkg, name, flags

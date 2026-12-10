@@ -1,0 +1,218 @@
+#!/usr/bin/env python3
+"""cook-lin-packages.py: rebuild the packages a disc holds only in its linear-load streams (.lin), in their own format,
+merged across streams. Standard library only.
+
+Input (read only):
+  --in <dir>        a disc folder (System/*.lin) or an add-on folder (*.lin below it); repeatable
+  --known <dir>     packages already on the disc, by their archive paths (an expanded module archive); repeatable
+  --known-file <f>  one more such package (an add-on's loose package); repeatable
+
+Output (--out <game folder>):
+  Maps/<Map>.ut2, StaticMeshes/<Pkg>.usx    every package a stream holds that is not a known one, named by the stream's
+                                             archive directory, written in its own format (ue2fmt.py profile)
+  Maps/xbox-packages.txt                     per stream and per package what was found, merged and left out
+
+Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
+cookprogress.py). A package several streams hold (a static mesh package several maps use) is merged: the tables must
+be the same in every stream, and an export two streams hold must be the same bytes. Exports no stream holds (the
+editor's, and those no map loaded) are written without data and flagged for no load context, so the engine never
+creates them; arrays the loader skipped (a static mesh's RawTriangles, a texture's mips below its LOD) are written
+empty. tools/cook.py runs it as one step of an archive disc's cook.
+
+  tools/cook-lin-packages.py --in <disc> [--in <add-on>] --known <expanded archive> --out <game folder> [--jobs N]
+                             [--only DM-Antalus,MenuLevel]
+"""
+
+import argparse
+import concurrent.futures
+import os
+import struct
+import sys
+import time
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import cookprogress  # noqa: E402
+import ue2fmt        # noqa: E402
+import ue2lin        # noqa: E402
+import uc2xpkg       # noqa: E402
+
+_state = {}
+
+
+def _init(known_dirs, known_files):
+    known = ue2lin.Known()
+    for root in known_dirs:
+        for dirpath, _, files in os.walk(root):
+            for fn in sorted(files):
+                path = os.path.join(dirpath, fn)
+                rel = os.path.relpath(path, root).replace(os.sep, '\\')
+                with open(path, 'rb') as f:
+                    known.add(rel, f.read())
+    for path in known_files:
+        with open(path, 'rb') as f:
+            known.add(os.path.basename(path), f.read())
+    _state['known'] = known
+
+
+def tables(pkg):
+    """A package's tables, for comparing two streams' headers."""
+    return (pkg.version, pkg.licensee, pkg.flags, pkg.guid, tuple(pkg.names), tuple(pkg.imports),
+            tuple((e.cls, e.sup, e.pkg, e.name, e.flags, e.size, e.offset) for e in pkg.exports),
+            tuple(tuple(g) for g in pkg.gens or ()))
+
+
+def _job(args):
+    number, total, path = args
+    cookprogress.line('processing stream %d of %d: %s' % (number, total, path))
+    t = time.time()
+    try:
+        res = ue2lin.read_stream(path, _state['known'])
+    except Exception as ex:    # one bad stream must not lose the others: reported
+        return path, None, '%s: %s' % (type(ex).__name__, ex), time.time() - t
+    rp = res.replay
+    out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
+           'unexplained': sum(b - a for a, b in rp.unexplained),
+           'recognised': len(rp.recognised), 'missing': rp.missing, 'packages': {}}
+    for name, sp in res.packages.items():
+        cuts = {i: (c.data, list(c.lazy), c.skipped) for i, c in sp.cuts.items()}
+        out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
+    return path, out, None, time.time() - t
+
+
+def streams(inputs):
+    found = []
+    for root in inputs:
+        for dirpath, _, files in os.walk(root):
+            for fn in sorted(files):
+                if fn.lower().endswith('.lin'):
+                    found.append(os.path.join(dirpath, fn))
+    return sorted(found, key=lambda p: -os.path.getsize(p))
+
+
+def build(name, tabs, cuts):
+    """The package of these tables with the merged exports' data."""
+    pkg = uc2xpkg.Package()
+    pkg.version, pkg.licensee, pkg.flags, pkg.guid, names, imports, exports, gens = tabs
+    pkg.names, pkg.imports = list(names), list(imports)
+    pkg.gens = [tuple(g) for g in gens] or None
+    for i, (cls, sup, outer, nm, flags, size, offset) in enumerate(exports):
+        e = uc2xpkg.Export(cls, sup, outer, nm, flags, size, offset)
+        got = cuts.get(i)
+        if got is None:
+            e.data, e.lazy = b'', ()
+            e.flags &= ~(uc2xpkg.RF_LoadRuntime | uc2xpkg.RF_LoadForEdit)
+        else:
+            e.data, e.lazy = got[0], tuple(got[1])
+        pkg.exports.append(e)
+    return pkg
+
+
+def check_lazy(path, lazies):
+    """The written package's lazy arrays: each SeekPos must be the file offset where its array ends (a compact count
+    and that many bytes; an empty RawTriangles is the count 0 alone). Returns the exports whose arrays do not."""
+    pkg = uc2xpkg.Package.load(path)
+    with open(path, 'rb') as f:
+        data = f.read()
+    bad = []
+    for i, fields in lazies.items():
+        e = pkg.exports[i]
+        for at in fields:
+            pos = e.offset + at
+            v = struct.unpack_from('<i', data, pos)[0]
+            r = ue2fmt.Reader(data, pos + 4)
+            n = r.index()
+            if r.p + n != v and not (n == 0 and v == r.p):
+                bad.append(i)
+                break
+    return bad
+
+
+def main():
+    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    ap.add_argument('--in', dest='inputs', action='append', required=True)
+    ap.add_argument('--known', action='append', default=[])
+    ap.add_argument('--known-file', action='append', default=[])
+    ap.add_argument('--out', required=True)
+    ap.add_argument('--jobs', type=int, default=max(1, (os.cpu_count() or 2) // 2))
+    ap.add_argument('--only', default='', help='comma list of stream names (without .lin)')
+    a = ap.parse_args()
+    only = {x.strip().lower() for x in a.only.split(',') if x.strip()}
+    todo = [p for p in streams(a.inputs) if not only or os.path.splitext(os.path.basename(p))[0].lower() in only]
+    if not todo:
+        sys.exit('no linear-load streams under %s' % ', '.join(a.inputs))
+    items = cookprogress.Count('stream', len(todo))
+    results = {}
+    failed = []
+    with concurrent.futures.ProcessPoolExecutor(max_workers=a.jobs, initializer=_init,
+                                                initargs=(a.known, a.known_file)) as pool:
+        futs = {pool.submit(_job, (k + 1, len(todo), p)): p for k, p in enumerate(todo)}
+        for fut in concurrent.futures.as_completed(futs):
+            path, out, err, secs = fut.result()
+            if err:
+                failed.append((path, err))
+                items.end(os.path.basename(path), secs, 'FAILED: %s' % err)
+                continue
+            results[path] = out
+            items.end(os.path.basename(path), secs, '%d packages' % len(out['packages']))
+    items.done()
+
+    # merge, in stream name order so that the report does not depend on which worker finished first
+    merged = {}
+    report = []
+    for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
+        out = results[path]
+        line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d unexplained, '
+                '%d exports found by their data, %d queued and not found' % (
+                    os.path.basename(path), out['url'], out['recorded'], out['known'], out['unexplained'],
+                    out['recognised'], len(out['missing'])))
+        report.append(line)
+        for name, got in sorted(out['packages'].items()):
+            m = merged.setdefault(name, {'tables': got['tables'], 'cuts': {}, 'streams': [], 'conflicts': []})
+            m['streams'].append(os.path.basename(path))
+            if got['tables'] != m['tables']:
+                m['conflicts'].append('%s: tables differ' % os.path.basename(path))
+                continue
+            for i, cut in got['cuts'].items():
+                have = m['cuts'].get(i)
+                if have is None:
+                    m['cuts'][i] = cut
+                elif have[0] != cut[0]:
+                    m['conflicts'].append('%s: export %d differs' % (os.path.basename(path), i))
+            report.append('    %s: %d exports' % (name, len(got['cuts'])))
+    written = 0
+    for name in sorted(merged):
+        m = merged[name]
+        if name.startswith('?'):
+            report.append('%s: not in the archive directory, not written' % name)
+            continue
+        rel = name.replace('\\', '/')
+        dst = os.path.join(a.out, *rel.split('/'))
+        pkg = build(name, m['tables'], m['cuts'])
+        loadable = [i for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5]]
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        pkg.write(dst + '.part')
+        bad = check_lazy(dst + '.part', {i: c[1] for i, c in m['cuts'].items() if c[1]})
+        if bad:
+            m['conflicts'].append('lazy arrays whose SeekPos is not their end: exports %s' % ', '.join(
+                str(i) for i in bad))
+        os.replace(dst + '.part', dst)
+        written += 1
+        skipped = sum(c[2] for c in m['cuts'].values())
+        report.append('%s: %d of %d loadable exports from %d stream(s) (%s), %d bytes of skipped lazy arrays '
+                      'written empty, %d conflicts' % (rel, len([i for i in loadable if i in m['cuts']]),
+                                                         len(loadable), len(m['streams']), ', '.join(m['streams']),
+                                                         skipped, len(m['conflicts'])))
+        report.extend('    ' + c for c in m['conflicts'])
+    for path, err in failed:
+        report.append('%s: FAILED: %s' % (os.path.basename(path), err))
+    os.makedirs(os.path.join(a.out, 'Maps'), exist_ok=True)
+    with open(os.path.join(a.out, 'Maps', 'xbox-packages.txt'), 'w', newline='\n') as f:
+        f.write('\n'.join(report) + '\n')
+    print('%d packages written from %d streams, %d failed' % (written, len(results), len(failed)), flush=True)
+    if failed:
+        sys.exit('%d streams failed' % len(failed))
+
+
+if __name__ == '__main__':
+    main()

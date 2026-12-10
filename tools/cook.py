@@ -106,7 +106,7 @@ SCRIPTS = ('cook-xbox-packages.py', 'cook-audio.py', 'cook-movies.py', 'cookprog
            'uc2xpr.py',
            'uc2xbsp.py', 'uc2xtex.py', 'uc2xmesh.py', 'uc2xrawtri.py', 'uc2xorder.py', 'uc2xstrip.py', 'uc2xmat.py',
            'uc2xskel.py', 'uc2xterrain.py', 'uc2xtables.py', 'uc2xrefs.py', 'uc2types.py', 'scripts/ucpkg.py',
-           'uc2xwb.py', 'uc2xsb.py', 'xumd.py', 'xlin.py', 'ue2fmt.py')
+           'uc2xwb.py', 'uc2xsb.py', 'xumd.py', 'xlin.py', 'ue2fmt.py', 'ue2lin.py', 'cook-lin-packages.py')
 # Standard modules the cook's scripts import that a Python build can lack.
 MODULES = ('zlib', 'gzip', 'json', 'hashlib', 'concurrent.futures', 'multiprocessing', 'difflib', 'array')
 
@@ -934,6 +934,22 @@ def copy_archive_disc(args, src, out, log):
             ext = os.path.splitext(p)[1].lower()
             if ext in PACKAGE_FOLDERS:
                 todo.append((p, '%s/%s' % (PACKAGE_FOLDERS[ext], os.path.basename(p)), False))
+    # the packages only the linear-load streams hold, rebuilt with the archive's members as the known bytes
+    loose = [p for _, files in packs for p in files if os.path.splitext(p)[1].lower() in PACKAGE_FOLDERS]
+    cmd = [sys.executable, os.path.join(HERE, 'cook-lin-packages.py'), '--in', src] + \
+        [a for d, _ in packs for a in ('--in', d)] + ['--known', expanded] + \
+        [a for p in loose for a in ('--known-file', p)] + ['--out', out.path, '--jobs', str(args.jobs)]
+    run_step(cmd, out.log('packages'),
+             lambda l: l.startswith(('FAILED', 'cook-lin-packages')) or 'packages written' in l)
+    rebuilt = 0
+    for folder in ('Maps', 'StaticMeshes'):
+        for p in files_in(out.path, folder, '.ut2' if folder == 'Maps' else '.usx'):
+            out.new.add('%s/%s' % (folder, os.path.basename(p)))
+            rebuilt += 1
+    out.new.add('Maps/xbox-packages.txt')
+    say('  %d packages rebuilt from the linear-load streams (report: Maps/xbox-packages.txt)' % rebuilt)
+    log.append('Maps/, StaticMeshes/: %d packages rebuilt from the linear-load streams by cook-lin-packages.py '
+               '(report: Maps/xbox-packages.txt)' % rebuilt)
     taken = {}
     for k, (p, rel, member) in enumerate(todo):
         if package_licensee(p) is None:

@@ -20,7 +20,8 @@ with a stack, then the tagged properties (Core/Src/UnClass.cpp, FPropertyTag<<).
             node, 8 bytes probe mask, 2 bytes latent action, i32 code offset when node is set.
   ue2-ut    Unreal Tournament 2003 and its Xbox branch (versions below 145): Unreal Championship (119/30) and
             UT2003 (119, 120/28). Names: an FString (compact length with the NUL, then the bytes) and u32 flags;
-            licensee 30 writes an i16 length without the NUL, the bytes and the NUL instead. Imports: compact class
+            Unreal Championship (version 119, licensees 28 and 30) writes an i16 length without the NUL, the
+            bytes and the NUL instead. Imports: compact class
             package, compact class name, i32 package, compact name. Exports: compact class, compact super, i32
             package, compact name, u32 flags, compact size, compact offset. Object and name indices in export data
             are compact indices. A tag is the compact name (None ends the stream), the info byte, the compact struct
@@ -253,6 +254,11 @@ class ProfileUT(Profile):
     """Unreal Tournament 2003's family (see the module's header)."""
     family = 'ue2-ut'
 
+    def __init__(self, version, licensee):
+        Profile.__init__(self, version, licensee)
+        # Unreal Championship's engine (version 119 from licensee 28) writes i16 name lengths
+        self.short_names = version == 119 and licensee >= 28
+
     def read_index(self, r):
         return r.index()
 
@@ -262,7 +268,7 @@ class ProfileUT(Profile):
     def read_names(self, r, n):
         out = []
         for _ in range(n):
-            if self.licensee == 30:
+            if self.short_names:
                 ln = r.i16()
                 if ln < 0:
                     raise FormatError('bad name length %d' % ln)
@@ -292,7 +298,7 @@ class ProfileUT(Profile):
 
     def pack_name(self, s, flags):
         b = s.encode('latin-1')
-        if self.licensee == 30:
+        if self.short_names:
             return struct.pack('<h', len(b)) + b + b'\0' + struct.pack('<I', flags)
         return pack_index(len(b) + 1) + b + b'\0' + struct.pack('<I', flags)
 
