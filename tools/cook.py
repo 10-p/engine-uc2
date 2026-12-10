@@ -745,8 +745,9 @@ class Output:
         self.new |= {rel for rel in self.old if rel.startswith(prefixes) and os.path.isfile(self.abs(rel))}
 
     def drop(self, prefixes):
-        """Removes the files of the previous cook below these folders (a step that rewrites them all)."""
-        for rel in sorted(self.old):
+        """Removes the files of the previous cook below these folders (a step that rewrites them all); files an
+        earlier step of this cook wrote there stay."""
+        for rel in sorted(self.old - self.new):
             if rel.startswith(prefixes) and os.path.isfile(self.abs(rel)):
                 os.remove(self.abs(rel))
 
