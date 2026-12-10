@@ -184,8 +184,12 @@ disc by its module archive, `System/XBoxGame.umd`.
   most streams give are kept and the others are reported. What the Xbox never loaded is not on the disc: the
   editor's objects (brushes and their geometry), the static meshes no map uses, a static mesh's source triangles
   (`RawTriangles`) and the mips it never drew; these are written empty. `Maps/xbox-packages.txt` says, per stream
-  and per package, what was found and what is missing. Three static mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the
-  four `*-Test` maps are in no stream and are not written.
+  and per package, what was found and what is missing. A map is part of the game folder only when every object
+  the Xbox loaded with it is placed: each of the map's objects with a load flag (all but the editor's brushes,
+  models and polys) and each object of another package its stream queued. A map with one not placed is written to
+  `Held/Maps/` instead, which the game does not read, and the report lists the objects (`HELD BACK`). Three static
+  mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the four `*-Test` maps
+  are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are
   copied; a pack's file of the same name as one of the disc's (`XMaps.int`) is merged into it, key by key. The disc's
   `Build.ini` is copied, its `Default.ini` and `DefUser.ini` become `DefaultXbox.ini` and `DefUserXbox.ini` (the

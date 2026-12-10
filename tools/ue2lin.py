@@ -1213,6 +1213,7 @@ class Replay:
         self.settled = 0        # ReachSpecs given to another export by settle_paths()
         self.lazy_found = self.lazy_missing = 0  # texture mips read on their own, found and not (lazy_loads)
         self.alone = 0          # exports whose data is the None tag alone (tags_alone)
+        self.specs_found = 0    # ReachSpecs found next to their NavigationPoint's others (more_specs)
         self.recognised = []    # (package name, export index) found by their data, not by the queue
         self.unexplained = []
         self.ambiguous = []
@@ -2005,7 +2006,8 @@ class Replay:
     def settle_paths(self):
         """Every ReachSpec cut, given to the PathList its Start names: each NavigationPoint's ReachSpecs, in the
         order the stream holds them, fill its PathList's entries of their size in order (reidentify() does it as
-        they are cut; this settles the ones cut before their NavigationPoint's PathList was read)."""
+        they are cut; this settles the ones cut before their NavigationPoint's PathList was read). A PathList with
+        more entries than ReachSpecs cut for it takes the ones next to them in the stream (more_specs)."""
         if not self.packages:
             return
         sp = self.packages[0]
@@ -2014,38 +2016,98 @@ class Replay:
                  pkg.export_class(i) == 'ReachSpec']
         by_start = {}
         for p, i in sorted(specs):
-            c = sp.cuts[i]
-            try:
-                for t in ue2fmt.tags(pkg, c.data, pkg.exports[i].flags):
-                    if t.name(pkg) == 'Start' and t.type == ue2fmt.OBJECT:
-                        start = pkg.profile.read_index(Reader(c.data, t.value_at, t.end)) - 1
-                        by_start.setdefault(start, []).append(i)
-            except FormatError:
-                pass
+            start = self.spec_start(pkg, i, sp.cuts[i].data)
+            if start is not None:
+                by_start.setdefault(start, []).append((p, i, sp.cuts[i]))
+        used = self.used_spans()
         moved = {}
         for start, cut in by_start.items():
             entries = [j for j in self.path_order.get(start, ()) if pkg.export_class(j) == 'ReachSpec']
-            if sorted(entries) == sorted(cut):
+            if len(entries) > len(cut):
+                cut = self.more_specs(sp, start, cut, entries, used)
+            if sorted(entries) == sorted(-1 if i is None else i for _, i, _ in cut):
                 continue
             free = list(entries)
-            for i in cut:
-                size = len(sp.cuts[i].data)
+            for _, i, c in cut:
+                size = len(c.data)
                 j = next((j for j in free if pkg.exports[j].size == size), None)
                 if j is None:
                     continue
                 free.remove(j)
                 if j != i:
-                    moved[j] = sp.cuts[i]
+                    moved[j] = c
         if moved:
+            given = {id(c) for c in moved.values()}
+            owned = {i for cut in by_start.values() for _, i, _ in cut if i is not None}
             for j, c in list(moved.items()):
                 sp.cuts[j] = c
-            owned = {i for cut in by_start.values() for i in cut}
             # an export whose data went to another and got none back has no data
-            given = {id(c) for c in moved.values()}
             for i in owned:
                 if i not in moved and id(sp.cuts.get(i)) in given:
                     del sp.cuts[i]
             self.settled = len(moved)
+
+    def spec_start(self, pkg, i, data):
+        """The export index of the NavigationPoint a ReachSpec's data names as its Start, or None."""
+        try:
+            for t in ue2fmt.tags(pkg, data, pkg.exports[i].flags if i is not None else 0):
+                if t.name(pkg) == 'Start' and t.type == ue2fmt.OBJECT:
+                    return pkg.profile.read_index(Reader(data, t.value_at, t.end)) - 1
+        except FormatError:
+            pass
+        return None
+
+    def used_spans(self):
+        """The stream spans the cuts took: [(start, end)] sorted."""
+        spans = []
+        by_name = {x.name: x for x in self.packages}
+        for p, name, i, _ in self.trace:
+            x = by_name.get(name)
+            c = x.cuts.get(i) if x is not None else None
+            if c is not None:
+                spans.append((p, p + max(c.taken, 1)))
+        return sorted(spans)
+
+    def more_specs(self, sp, start, cut, entries, used):
+        """The ReachSpecs of a NavigationPoint's PathList the loader read with the ones cut for it (one read
+        of neighbouring exports) but the queue did not name: the data right after one of them or right before
+        the first that is a ReachSpec of an entry's size naming the same Start and that no cut took. cut: [(stream
+        position, export or None, Cut)] in stream order; returns it with those added."""
+        pkg = sp.pkg
+        sizes = sorted({pkg.exports[j].size for j in entries})
+        cut = list(cut)
+        starts = [a for a, _ in used]
+
+        def free(q, n):
+            k = bisect.bisect_right(starts, q + n - 1)
+            return all(not (a < q + n and q < b) for a, b in used[max(0, k - 64):k])
+
+        while len(cut) < len(entries):
+            taken = {p for p, _, _ in cut}
+            found = None
+            for q in sorted({p + len(c.data) for p, _, c in cut} | {cut[0][0] - n for n in sizes}):
+                if q in taken:
+                    continue
+                for n in sizes:
+                    if q < self.start or q + n > self.end or not free(q, n):
+                        continue
+                    if uc2xpkg.check_object_head(self.d, 0, pkg, q, n) != n:
+                        continue
+                    data = bytes(self.d[q:q + n])
+                    if self.spec_start(pkg, None, data) == start:
+                        found = (q, None, Cut(data, [], n, 0))
+                        break
+                if found:
+                    break
+            if found is None:
+                break
+            cut.append(found)
+            cut.sort(key=lambda x: x[0])
+            used.append((found[0], found[0] + len(found[2].data)))
+            used.sort()
+            starts[:] = [a for a, _ in used]
+            self.specs_found += 1
+        return cut
 
     STRONG = 16         # bytes of tags from which a start found away from the queue's front is taken
     NEAR = 64           # how far into bytes nothing explained an export is still looked for by its data

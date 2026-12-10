@@ -11,6 +11,9 @@ Output (--out <game folder>):
   Maps/<Map>.ut2, StaticMeshes/<Pkg>.usx    every package a stream holds that is not a known one, named by the stream's
                                              archive directory, written in its own format (ue2fmt.py profile)
   Maps/xbox-packages.txt                     per stream and per package what was found, merged and left out
+  Held/Maps/<Map>.ut2                        a map held back: an export the Xbox loaded with it (one of the map's
+                                             exports with a load flag, or one its loader queued from another package)
+                                             was not placed; the report lists them. The game does not see this folder.
 
 Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
 cookprogress.py). A package several streams hold (a static mesh package several maps use) is merged: the tables must
@@ -38,6 +41,7 @@ import ue2lin        # noqa: E402
 import uc2xpkg       # noqa: E402
 
 _state = {}
+HELD = 'Held'           # the folder of the maps not shipped, below --out
 
 
 def _init(known_dirs, known_files):
@@ -82,7 +86,9 @@ def _job(args):
         missing[key] = missing.get(key, 0) + 1
     out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
            'unexplained': sum(b - a for a, b in rp.unexplained), 'how': how, 'settled': rp.settled,
-           'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'alone': rp.alone, 'packages': {}}
+           'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'alone': rp.alone,
+           'specs': rp.specs_found, 'map': rp.packages[0].name if rp.packages else None,
+           'queued': sorted(set(rp.missing)), 'packages': {}}
     for name, sp in res.packages.items():
         cuts = {i: (c.data, list(c.lazy), c.skipped, list(c.gaps)) for i, c in sp.cuts.items()}
         out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
@@ -198,6 +204,26 @@ def path_check(pkg):
     return good, len(owner)
 
 
+def holes(results, merged):
+    """The maps not to ship: {map package: [(package, export)]} of the exports their stream's loader read that no
+    cut placed. Every export of a map with a load flag (all but the editor's brushes, models and polys) was loaded
+    by the Xbox when it loaded the map, and so was every export of another package the loader queued for it."""
+    held = {}
+    for out in results.values():
+        mp = out['map']
+        if mp not in merged:
+            continue
+        m = merged[mp]
+        got = {(mp, i) for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5] and
+               i not in m['cuts']}
+        got |= {(n, i) for n, i in out['queued'] if n in merged and i not in merged[n]['cuts']}
+        if got:
+            held[mp] = sorted(got)
+    for name in {n for v in held.values() for n, _ in v}:
+        merged[name]['pkg'] = build(name, merged[name]['tables'], {})
+    return held
+
+
 def check_lazy(path, lazies):
     """The written package's lazy arrays: each SeekPos must be the file offset where its array ends (a compact count
     and that many bytes; an empty RawTriangles is the count 0 alone). Returns the exports whose arrays do not."""
@@ -253,11 +279,11 @@ def main():
     for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
         out = results[path]
         line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d not explained; exports found %s; '
-                '%d ReachSpecs given to the PathList their Start names; %d texture mips read later found, %d not; '
-                '%d objects whose data is the None tag alone (groups)' % (
+                '%d ReachSpecs given to the PathList their Start names (%d found next to their PathList\'s others); '
+                '%d texture mips read later found, %d not; %d objects whose data is the None tag alone (groups)' % (
                     os.path.basename(path), out['url'], out['recorded'], out['known'], out['unexplained'],
-                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled'], *out['mips'],
-                    out['alone']))
+                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled'], out['specs'],
+                    *out['mips'], out['alone']))
         report.append(line)
         if out['missing']:
             report.append('    queued by the loader and not found: %s' % ', '.join(
@@ -276,6 +302,7 @@ def main():
         m = merged[name]
         for i, versions in sorted(m['versions'].items()):
             m['cuts'][i] = settle(name, m, i, versions)
+    held = holes(results, merged)
     written = 0
     for name in sorted(merged):
         m = merged[name]
@@ -284,6 +311,11 @@ def main():
             continue
         rel = name.replace('\\', '/')
         dst = os.path.join(a.out, *rel.split('/'))
+        if name in held:
+            # a map with an export the Xbox loaded and the cut did not place is not shipped
+            if os.path.isfile(dst):
+                os.remove(dst)
+            dst = os.path.join(a.out, HELD, *rel.split('/'))
         pkg = build(name, m['tables'], m['cuts'])
         loadable = [i for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5]]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
@@ -303,12 +335,19 @@ def main():
                           ', %d of %d ReachSpecs start at the NavigationPoint whose PathList holds them' % (
                               good, paths) if paths else ''))
         report.extend('    ' + c for c in m['conflicts'])
+        if name in held:
+            report.append('    HELD BACK (written to %s/%s): %d exports the Xbox loaded are not placed: %s' % (
+                HELD, rel, len(held[name]), ', '.join(
+                    '%s %s%s' % (merged[n]['pkg'].export_class(i), merged[n]['pkg'].export_path(i),
+                                 '' if n == name else ' (%s)' % n.replace('\\', '/').rsplit('/', 1)[-1])
+                    for n, i in held[name])))
     for path, err in failed:
         report.append('%s: FAILED: %s' % (os.path.basename(path), err))
     os.makedirs(os.path.join(a.out, 'Maps'), exist_ok=True)
     with open(os.path.join(a.out, 'Maps', 'xbox-packages.txt'), 'w', newline='\n') as f:
         f.write('\n'.join(report) + '\n')
-    print('%d packages written from %d streams, %d failed' % (written, len(results), len(failed)), flush=True)
+    print('%d packages written from %d streams, %d maps held back (%s/Maps), %d failed' % (
+        written, len(results), len(held), HELD, len(failed)), flush=True)
     if failed:
         sys.exit('%d streams failed' % len(failed))
 

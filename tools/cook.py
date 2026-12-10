@@ -952,10 +952,15 @@ def copy_archive_disc(args, src, out, log):
         for p in files_in(out.path, folder, '.ut2' if folder == 'Maps' else '.usx'):
             out.new.add('%s/%s' % (folder, os.path.basename(p)))
             rebuilt += 1
+    held = files_in(out.path, 'Held/Maps', '.ut2')
+    for p in held:
+        out.new.add('Held/Maps/%s' % os.path.basename(p))
     out.new.add('Maps/xbox-packages.txt')
-    say('  %d packages rebuilt from the linear-load streams (report: Maps/xbox-packages.txt)' % rebuilt)
-    log.append('Maps/, StaticMeshes/: %d packages rebuilt from the linear-load streams by cook-lin-packages.py '
-               '(report: Maps/xbox-packages.txt)' % rebuilt)
+    say('  %d packages rebuilt from the linear-load streams, %d maps held back in Held/Maps/ (an export the Xbox '
+        'loaded is not placed; report: Maps/xbox-packages.txt)' % (rebuilt, len(held)))
+    log.append('Maps/, StaticMeshes/: %d packages rebuilt from the linear-load streams by cook-lin-packages.py; '
+               'Held/Maps/: %d maps held back, not part of the game (report: Maps/xbox-packages.txt)' % (
+                   rebuilt, len(held)))
     taken = {}
     for k, (p, rel, member) in enumerate(todo):
         if package_licensee(p) is None:
