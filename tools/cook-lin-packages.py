@@ -75,10 +75,12 @@ def _job(args):
     except Exception as ex:    # one bad stream must not lose the others: reported
         return path, None, '%s: %s' % (type(ex).__name__, ex), time.time() - t
     rp = res.replay
-    how = {'front': 0, 'later in the queue': 0, 'passed by the queue': 0, 'by their data': 0}
+    how = {'front': 0, 'later in the queue': 0, 'passed by the queue': 0, 'by their data': 0,
+           'queued and found in unexplained bytes': 0}
     for step in rp.trace:
         how['front' if step[3] == 0 else 'later in the queue' if isinstance(step[3], int) else
-            'passed by the queue' if step[3] == 'passed' else 'by their data'] += 1
+            'passed by the queue' if step[3] == 'passed' else
+            'queued and found in unexplained bytes' if step[3] == 'found later' else 'by their data'] += 1
     pkgs = {sp.name: sp.pkg for sp in rp.packages}
     missing = {}
     for name, i in rp.missing:

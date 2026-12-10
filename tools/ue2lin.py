@@ -762,6 +762,7 @@ class Cut:
     def __init__(self, data, lazy, taken, skipped, refs=()):
         self.data, self.lazy, self.taken, self.skipped, self.refs = data, lazy, taken, skipped, refs
         self.gaps = []          # (mip, bytes) of a texture's mips the stream skipped at that point
+        self.nested = []        # (package, export, Cut) read inside this one's data (a Model's Polys), taken first
 
 
 def lazy_texture(d, p, head, e):
@@ -1214,6 +1215,7 @@ class Replay:
         self.lazy_found = self.lazy_missing = 0  # texture mips read on their own, found and not (lazy_loads)
         self.alone = 0          # exports whose data is the None tag alone (tags_alone)
         self.specs_found = 0    # ReachSpecs found next to their NavigationPoint's others (more_specs)
+        self.later = 0          # queued exports found in the bytes nothing explained (found_later)
         self.recognised = []    # (package name, export index) found by their data, not by the queue
         self.unexplained = []
         self.ambiguous = []
@@ -1292,8 +1294,9 @@ class Replay:
             data = d[p:q] + d[q + pe.size:q + pe.size + rest]
             if model_tail_end(data, q - p, len(data), pkg.profile) not in (len(data), lit):
                 return None
-            self.take(sp, j, polys)
-            return Cut(data, [], e.size + pe.size, 0)
+            c = Cut(data, [], e.size + pe.size, 0)
+            c.nested = [(sp, j, polys)]
+            return c
         if p + e.size > self.end or model_tail_end(d, q, p + e.size, pkg.profile) not in (p + e.size, lit):
             return None
         return Cut(d[p:p + e.size], [], e.size, 0)
@@ -1671,6 +1674,8 @@ class Replay:
         return None
 
     def take(self, sp, i, c):
+        for nsp, j, nc in c.nested:
+            self.take(nsp, j, nc)
         if sp.pkg.export_class(i) not in TEXTURES + ('StaticMesh',):
             # SeekPos fields of lazy arrays read whole are file offsets of the package the stream came from
             c.data, found = lazy_bytes(c.data, sp.pkg.exports[i].offset, c.lazy)
@@ -1813,6 +1818,7 @@ class Replay:
                 p = self._level_model(sp, i, p)
         self._settle(loose, self.end)
         self.settle_paths()
+        self.found_later()
         self.lazy_loads()
         self.tags_alone()
         for sp, i in self.passed + self.pending:
@@ -1986,6 +1992,98 @@ class Replay:
             if changed:
                 c.data, c.lazy = texture_data(c.data, head, mips)
                 c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
+
+    def found_later(self):
+        """Exports the loader queued that were not where the queue expected them, looked for in the bytes nothing
+        explained: one whose layout the cook checks (a Model with the Polys it preloads, a class with a walker,
+        tags-only data of STRONG bytes or more whose names fit its class), starting in such bytes and overlapping no
+        cut (reads of known packages matched there by chance do not count). Every place found must give the same
+        bytes. Shorter tags-only exports are placed by class and size (_same_small). A placed export queues what it
+        refers to, which is looked for in turn."""
+        self.later = 0
+        for _ in range(4):
+            used = self.used_spans()
+            starts = [a for a, _ in used]
+            ends = list(itertools.accumulate((b for _, b in used), max))
+
+            def free(q, n):
+                k = bisect.bisect_left(starts, q + n)
+                return k == 0 or ends[k - 1] <= q
+
+            want = [(sp, i) for sp, i in self.passed + self.pending if i not in sp.cuts]
+            placed = 0
+            for sp, i in want:
+                pkg = sp.pkg
+                e = pkg.exports[i]
+                cls = pkg.export_class(i)
+                if i in sp.cuts or not (cls == 'Model' or cls in NATIVE_ENDS or
+                                        cls not in NATIVE and e.size >= self.STRONG):
+                    continue
+                found = []
+                for a, b in self.unexplained:
+                    for q in range(a, b):
+                        c = self.cut(sp, i, q, pieced=False)
+                        if c is not None and free(q, c.taken):
+                            found.append((q, c))
+                if not found or len({c.data for _, c in found}) != 1:
+                    continue
+                q, c = found[0]
+                self.trace.append((q, sp.name, i, 'found later'))
+                if (sp, i) in self.passed:
+                    self.passed.remove((sp, i))
+                self.take(sp, i, c)
+                self.unexplained = [x for a, b in self.unexplained for x in
+                                    ((a, min(b, q)), (max(a, q + c.taken), b)) if x[0] < x[1]]
+                placed += 1
+            placed += self._same_small(free)
+            self.later += placed
+            if not placed:
+                break
+
+    def _same_small(self, free):
+        """Queued tags-only exports shorter than STRONG, not found, by class and size: when the bytes nothing
+        explained hold exactly as many places with tags of that size whose names fit the class, and every place
+        holds the same bytes, those are their data (which place is whose does not matter). free(q, n): whether
+        no cut overlaps there. The number placed."""
+        groups = {}
+        for sp, i in self.passed + self.pending:
+            e = sp.pkg.exports[i]
+            cls = sp.pkg.export_class(i)
+            if i not in sp.cuts and cls not in NATIVE and 1 < e.size < self.STRONG:
+                groups.setdefault((id(sp), cls, e.size, e.flags & ue2fmt.RF_HasStack), []).append((sp, i))
+        placed = 0
+        for members in groups.values():
+            sp, i0 = members[0]
+            n = sp.pkg.exports[i0].size
+            found = []
+            for a, b in self.unexplained:
+                q = a
+                while q + n <= b:
+                    c = self.cut(sp, i0, q, pieced=False)
+                    if c is not None and free(q, n):
+                        found.append((q, c))
+                        q += n
+                    else:
+                        q += 1
+            if len(found) != len(members) or len({c.data for _, c in found}) != 1:
+                continue
+            for (sp, i), (q, c) in zip(members, found):
+                self.trace.append((q, sp.name, i, 'found later'))
+                if (sp, i) in self.passed:
+                    self.passed.remove((sp, i))
+                self.take(sp, i, Cut(c.data, [], n, 0))
+            spans = [(q, q + n) for q, _ in found]
+            self.unexplained = [x for a, b in self.unexplained for x in self._minus(a, b, spans)]
+            placed += len(members)
+        return placed
+
+    @staticmethod
+    def _minus(a, b, spans):
+        """The parts of [a, b) no span covers."""
+        out = [(a, b)]
+        for u, v in spans:
+            out = [x for c, d in out for x in ((c, min(d, u)), (max(c, v), d)) if x[0] < x[1]]
+        return out
 
     def tags_alone(self):
         """Exports not found whose data can only be the None tag that ends an object's tags: no state frame, no
