@@ -201,4 +201,7 @@ disc by its module archive, `System/XBoxGame.umd`.
 
 `tools/dev/mkassets-uc1.sh <game folder> <asset tree>` makes the canonical asset tree of such a game folder (real
 copies of the packages and `System/`, hard links to the cooked sound, music and movies, `MANIFEST.sha256`).
+`tools/dev/uc1-hires-overlay.py --uc1 <game folder> --ut2003 <UT2003 folder> --out <sidecar>` makes an optional
+sidecar of texture packages whose stripped top mips come back from Unreal Tournament 2003's packages, only for the
+textures whose other mips are UT2003's bytes; the canonical tree is not changed.
 
