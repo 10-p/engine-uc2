@@ -82,7 +82,7 @@ def _job(args):
         missing[key] = missing.get(key, 0) + 1
     out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
            'unexplained': sum(b - a for a, b in rp.unexplained), 'how': how, 'settled': rp.settled,
-           'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'packages': {}}
+           'missing': missing, 'mips': (rp.lazy_found, rp.lazy_missing), 'alone': rp.alone, 'packages': {}}
     for name, sp in res.packages.items():
         cuts = {i: (c.data, list(c.lazy), c.skipped, list(c.gaps)) for i, c in sp.cuts.items()}
         out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
@@ -253,9 +253,11 @@ def main():
     for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
         out = results[path]
         line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d not explained; exports found %s; '
-                '%d ReachSpecs given to the PathList their Start names; %d texture mips read later found, %d not' % (
+                '%d ReachSpecs given to the PathList their Start names; %d texture mips read later found, %d not; '
+                '%d objects whose data is the None tag alone (groups)' % (
                     os.path.basename(path), out['url'], out['recorded'], out['known'], out['unexplained'],
-                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled'], *out['mips']))
+                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled'], *out['mips'],
+                    out['alone']))
         report.append(line)
         if out['missing']:
             report.append('    queued by the loader and not found: %s' % ', '.join(

@@ -1207,6 +1207,7 @@ class Replay:
         self.path_order = {}    # NavigationPoint export -> its PathList
         self.settled = 0        # ReachSpecs given to another export by settle_paths()
         self.lazy_found = self.lazy_missing = 0  # texture mips read on their own, found and not (lazy_loads)
+        self.alone = 0          # exports whose data is the None tag alone (tags_alone)
         self.recognised = []    # (package name, export index) found by their data, not by the queue
         self.unexplained = []
         self.ambiguous = []
@@ -1799,6 +1800,7 @@ class Replay:
         self._settle(loose, self.end)
         self.settle_paths()
         self.lazy_loads()
+        self.tags_alone()
         for sp, i in self.passed + self.pending:
             if i not in sp.cuts:
                 self.missing.append((sp.name, i))
@@ -1970,6 +1972,22 @@ class Replay:
             if changed:
                 c.data, c.lazy = texture_data(c.data, head, mips)
                 c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
+
+    def tags_alone(self):
+        """Exports not found whose data can only be the None tag that ends an object's tags: no state frame, no
+        native data, a SerialSize of that tag's length (the groups of a package). Their data is that tag."""
+        self.alone = 0
+        for sp in self.packages:
+            pkg = sp.pkg
+            if pkg.profile.family != 'ue2-ut' or pkg.none_index() < 0:
+                continue
+            none = pack_index(pkg.none_index())
+            for i, e in enumerate(pkg.exports):
+                if i in sp.cuts or not e.runtime() or e.size != len(none) or e.flags & ue2fmt.RF_HasStack or \
+                        pkg.export_class(i) in NATIVE:
+                    continue
+                sp.cuts[i] = Cut(none, [], 0, 0)
+                self.alone += 1
 
     def settle_paths(self):
         """Every ReachSpec cut, given to the PathList its Start names: each NavigationPoint's ReachSpecs, in the
