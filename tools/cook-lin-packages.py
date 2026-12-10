@@ -71,9 +71,18 @@ def _job(args):
     except Exception as ex:    # one bad stream must not lose the others: reported
         return path, None, '%s: %s' % (type(ex).__name__, ex), time.time() - t
     rp = res.replay
+    how = {'front': 0, 'later in the queue': 0, 'passed by the queue': 0, 'by their data': 0}
+    for t in rp.trace:
+        how['front' if t[3] == 0 else 'later in the queue' if isinstance(t[3], int) else
+            'passed by the queue' if t[3] == 'passed' else 'by their data'] += 1
+    pkgs = {sp.name: sp.pkg for sp in rp.packages}
+    missing = {}
+    for name, i in rp.missing:
+        key = '%s %s' % (name.replace('\\', '/').rsplit('/', 1)[-1], pkgs[name].export_class(i))
+        missing[key] = missing.get(key, 0) + 1
     out = {'url': res.stream.url, 'recorded': res.stream.end - res.stream.start, 'known': rp.matcher.bytes,
-           'unexplained': sum(b - a for a, b in rp.unexplained),
-           'recognised': len(rp.recognised), 'missing': rp.missing, 'packages': {}}
+           'unexplained': sum(b - a for a, b in rp.unexplained), 'how': how, 'settled': rp.settled,
+           'missing': missing, 'packages': {}}
     for name, sp in res.packages.items():
         cuts = {i: (c.data, list(c.lazy), c.skipped) for i, c in sp.cuts.items()}
         out['packages'][name] = {'tables': tables(sp.pkg), 'cuts': cuts}
@@ -162,11 +171,14 @@ def main():
     report = []
     for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
         out = results[path]
-        line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d unexplained, '
-                '%d exports found by their data, %d queued and not found' % (
+        line = ('%s: url %s, %d bytes recorded, %d of known packages matched, %d not explained; exports found %s; '
+                '%d ReachSpecs given to the PathList their Start names' % (
                     os.path.basename(path), out['url'], out['recorded'], out['known'], out['unexplained'],
-                    out['recognised'], len(out['missing'])))
+                    ', '.join('%d %s' % (v, k) for k, v in out['how'].items()), out['settled']))
         report.append(line)
+        if out['missing']:
+            report.append('    queued by the loader and not found: %s' % ', '.join(
+                '%d %s' % (v, k) for k, v in sorted(out['missing'].items())))
         for name, got in sorted(out['packages'].items()):
             m = merged.setdefault(name, {'tables': got['tables'], 'cuts': {}, 'streams': [], 'conflicts': []})
             m['streams'].append(os.path.basename(path))

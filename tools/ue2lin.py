@@ -34,6 +34,7 @@ the result: the self-checks of the cut.
   tools/ue2lin.py <archive.umd> <stream.lin>...     the packages each stream holds and what was found of them
 """
 import bisect
+import itertools
 import struct
 import sys
 
@@ -116,7 +117,7 @@ class Known:
             if e.size >= self.K:
                 self.starts.setdefault(data[e.offset:e.offset + self.K], []).append((name, k))
             # an export whose first bytes were read before a nested preload: the rest starts a few bytes in
-            for skip in range(1, 5):
+            for skip in range(1, 13):
                 if e.size - skip >= 8:
                     key = data[e.offset + skip:e.offset + skip + 8]
                     if len(set(key)) >= (5 if e.size > 32 else 3):
@@ -178,6 +179,7 @@ class Types:
     def __init__(self):
         self.supers = {}        # class name (lower case) -> super class name (lower case)
         self.arrays = {}        # (owner name, property name) lower case -> (inner kind, struct name or None)
+        self.props = {}         # class name (lower case) -> its own properties' names (lower case)
 
     def add(self, pkg):
         exports = pkg.exports
@@ -189,7 +191,10 @@ class Types:
             cls = pkg.export_class(i)
             if cls == 'Class' and e.sup:
                 self.supers[pkg.name(e.name).lower()] = pkg.ref_path(e.sup).rsplit('.', 1)[-1].lower()
-            elif cls == 'ArrayProperty' and e.pkg > 0 and i in inner:
+            if cls.endswith('Property') and e.pkg > 0 and pkg.export_class(e.pkg - 1) == 'Class':
+                self.props.setdefault(pkg.name(exports[e.pkg - 1].name).lower(), set()).add(
+                    pkg.name(e.name).lower())
+            if cls == 'ArrayProperty' and e.pkg > 0 and i in inner:
                 j = inner[i]
                 kind = pkg.export_class(j)
                 struct_name = None
@@ -215,6 +220,19 @@ class Types:
             return pkg.ref_path(r.index()).rsplit('.', 1)[-1].lower()
         except (FormatError, IndexError):
             return None
+
+    def has(self, cls, prop):
+        """Whether class cls (lower case) or one of its supers has property prop (lower case); None when the
+        script packages do not define the class."""
+        if cls not in self.props and cls not in self.supers:
+            return None
+        seen = 0
+        while cls and seen < 64:
+            if prop in self.props.get(cls, ()):
+                return True
+            cls = self.supers.get(cls)
+            seen += 1
+        return False
 
     def array(self, owner, prop):
         """(inner kind, struct name) of an array property of class or struct owner (its supers searched too)."""
@@ -670,7 +688,8 @@ def staticmesh_tail(d, at, end, prof):
     if r.i32() != STATICMESH_VERSION:
         raise FormatError('static mesh version')
     r.take(4 * r.index())
-    return r.p, prof.read_index(r)
+    kprops = prof.read_index(r)
+    return r.p, kprops
 
 
 def lazy_staticmesh(d, p, e, pkg, head, limit):
@@ -762,6 +781,43 @@ def lazy_bytes(data, offset, skip=()):
     return bytes(out), found
 
 
+def staticmeshinstance_end(d, at, end, prof):
+    """UStaticMeshInstance::Serialize after the tags at d[at]: the ColorStream (colours, revision), the Lights
+    (light actor, visibility bytes, applied). Its end, or None."""
+    try:
+        r = Reader(d, at, end)
+        r.take(4 * r.index())
+        r.i32()
+        for _ in range(r.index()):
+            prof.read_index(r)
+            r.take(r.index())
+            r.i32()
+        return r.p
+    except FormatError:
+        return None
+
+
+def kmeshprops_end(d, at, end, prof):
+    """UKMeshProps::Serialize after the tags at d[at]: the inertia tensor (6 floats), COMOffset, AggGeom (spheres:
+    a matrix and the radius; boxes: a matrix and three lengths; cylinders: a matrix, radius and height; convex
+    elements: a matrix and their vertices). Its end, or None."""
+    try:
+        r = Reader(d, at, end)
+        r.take(24 + 12)
+        for size in (68, 76, 72):
+            r.take(size * r.index())
+        for _ in range(r.index()):
+            r.take(64)
+            r.take(12 * r.index())
+        return r.p
+    except FormatError:
+        return None
+
+
+# Native classes whose data a walker checks to its exact end: (data, start after the tags, limit, profile) -> end.
+NATIVE_ENDS = {'StaticMeshInstance': staticmeshinstance_end, 'KMeshProps': kmeshprops_end}
+
+
 def primitive_ok(d, at, end):
     """UPrimitive's BoundingBox (two vectors and a valid byte) and BoundingSphere at d[at]: plausible numbers."""
     if at + 41 > min(end, len(d)):
@@ -837,15 +893,21 @@ class Replay:
             self.by_name[root] = sp
         self.pending = []       # (StreamPackage, export index) the loader created and has not loaded yet
         self.passed = []        # queued exports found nowhere the queue said
+        self.trace = []         # (position, package, export, how it was found: its place in the queue, or not)
+        self.paths = {}         # ReachSpec export -> the NavigationPoint whose PathList holds it
+        self.path_order = {}    # NavigationPoint export -> its PathList
+        self.settled = 0        # ReachSpecs given to another export by settle_paths()
         self.recognised = []    # (package name, export index) found by their data, not by the queue
         self.unexplained = []
         self.ambiguous = []
         self.missing = []
 
     # -- one export
-    def cut(self, sp, i, p, pieced=True):
+    def cut(self, sp, i, p, pieced=True, nested=False):
         """Export i of sp at p: a Cut, or None when its data does not start here. Nested preloads (a Model's
-        Polys) are cut too; pieced: a tags-only export's tags may be interrupted by other reads (_interrupted)."""
+        Polys) are cut too; pieced: a tags-only export's tags may be interrupted by other reads (_interrupted);
+        nested: read inside another export's data (a native export cut by its size alone is otherwise checked to be
+        followed by something the replay knows, continues())."""
         pkg = sp.pkg
         e = pkg.exports[i]
         if p + 1 > self.end:
@@ -854,6 +916,8 @@ class Replay:
         cls = pkg.export_class(i)
         if cls not in NATIVE:
             if head == e.size and p + e.size <= self.end:
+                if not self.names_fit(sp, i, self.d, p, p + e.size):
+                    return None
                 return Cut(self.d[p:p + e.size], [], e.size, 0)
             if pieced and (head is None or head > e.size) and self._starts_like(sp, i, p):
                 return self._interrupted(sp, i, p)
@@ -870,9 +934,21 @@ class Replay:
             return self._model(sp, i, p, head)
         if cls == 'Level':
             return self._level(sp, i, p, head)
-        if p + e.size > self.end:
+        walk = NATIVE_ENDS.get(cls)
+        if walk is not None:
+            return Cut(self.d[p:p + e.size], [], e.size, 0) if walk(
+                self.d, p + head, min(self.end, p + e.size), pkg.profile) == p + e.size else None
+        if p + e.size > self.end or not nested and not self.continues(p + e.size):
             return None
         return Cut(self.d[p:p + e.size], [], e.size, 0)
+
+    def continues(self, q):
+        """Whether something the replay knows starts at q (after an export cut by its size alone): a package header,
+        a read of a known package, another export's tags, or the end of the stream."""
+        if q >= self.end or q in self.heads or self.matcher.long_run(q, 12):
+            return True
+        return any(self.head_at(sp, flags, q) is not None for sp in self.packages if sp.header.start <= q
+                   for flags in (0, ue2fmt.RF_HasStack))
 
     def _model(self, sp, i, p, head):
         """A Model: its data up to its Polys reference (model_polys_ref), then the Polys when the reference
@@ -887,7 +963,7 @@ class Replay:
         j = ref - 1
         if 0 < ref <= len(pkg.exports) and j not in sp.cuts and pkg.exports[j].runtime() and pkg.exports[j].size:
             pe = pkg.exports[j]
-            polys = self.cut(sp, j, q)
+            polys = self.cut(sp, j, q, nested=True)
             rest = e.size - (q - p)
             if polys is None or polys.taken != pe.size or q + pe.size + rest > self.end:
                 return None
@@ -896,6 +972,20 @@ class Replay:
         if p + e.size > self.end:
             return None
         return Cut(d[p:p + e.size], [], e.size, 0)
+
+    def names_fit(self, sp, i, data, at, end):
+        """Whether every tag at data[at:end] names a property of export i's class (or a super class), when the
+        script packages define the class."""
+        pkg = sp.pkg
+        cls = pkg.export_class(i).lower()
+        types = self.known.types
+        try:
+            for t in ue2fmt.tags(pkg, data, pkg.exports[i].flags, at, end):
+                if types.has(cls, t.name(pkg).lower()) is False:
+                    return False
+        except FormatError:
+            return False
+        return True
 
     def head_at(self, sp, flags, p):
         """The length of a state frame (flags) and tags of sp's at p, checked against its tables, or None;
@@ -974,62 +1064,89 @@ class Replay:
         except FormatError:
             self.matcher.restore(saved)
             return None
-        if len(data) != e.size:
+        if len(data) != e.size or not self.names_fit(sp, i, bytes(data), 0, len(data)):
             self.matcher.restore(saved)
             return None
         return Cut(bytes(data), [], x - p, 0)
 
     def _level(self, sp, i, p, head):
-        """A Level: its tags, its actor count twice, the actors, then its URL and the rest (level_refs). Creating
-        each actor loads its class first, so reads of the script packages come between the actors: they are passed
-        over where a known read surely starts. The actors must be distinct and the whole must account for
-        SerialSize."""
+        """A Level: its tags, its actor count twice, the actors, then its URL and the rest (level_tail). Creating
+        each actor loads its class first, so reads of the script packages come between the actors: the list's span
+        up to the URL is run through the known-read matcher, and what is left must be the actors, n distinct ones,
+        once the smallest leftover pieces that account for SerialSize are dropped."""
         pkg = sp.pkg
         e = pkg.exports[i]
-        prof = pkg.profile
         d = self.d
-        saved = self.matcher.state()
         try:
             r = Reader(d, p + head, self.end)
             n = r.i32()
             if r.i32() != n or not 0 <= n < 65536:
                 return None
-            data = bytearray(d[p:r.p])
-            x = r.p
-            seen = set()
-            for k in range(n):
-                if k and self.matcher.long_run(x, 12):
-                    x = self.skip_known(x)
-                rr = Reader(d, x, self.end)
-                ref = prof.read_index(rr)
-                if ref and (ref in seen or not 0 < ref <= len(pkg.exports)):
-                    raise FormatError('actor %d' % ref)
-                seen.add(ref)
-                data += d[x:rr.p]
-                x = rr.p
-            if self.matcher.long_run(x, 12):
-                x = self.skip_known(x)
-            tail = Reader(d, x, self.end)
-            for _ in range(4):
-                _skip_fstring(tail, pkg)
-            for _ in range(prof.read_index(tail)):
-                _skip_fstring(tail, pkg)
-            tail.take(8)
-            model = prof.read_index(tail)
-            if not 0 < model <= len(pkg.exports) or pkg.export_class(model - 1) != 'Model':
-                raise FormatError('no Model')
-            tail.take(4)
-            for _ in range(17):
-                prof.read_index(tail)
-            for _ in range(2 * prof.read_index(tail)):
-                _skip_fstring(tail, pkg)
-            data += d[x:tail.p]
-            if len(data) != e.size:
-                raise FormatError('%d bytes of %d' % (len(data), e.size))
         except FormatError:
-            self.matcher.restore(saved)
             return None
-        return Cut(bytes(data), [], tail.p - p, 0)
+        refs_at = r.p
+        for x in range(refs_at + n, min(self.end - 16, refs_at + 5 * n + (1 << 16))):
+            ln = d[x]
+            if not 0 < ln <= 64 or d[x + ln] != 0 or not d[x + 1:x + ln].isascii():
+                continue
+            end = level_tail(d, x, self.end, pkg)
+            if end is None:
+                continue
+            want = e.size - (refs_at - p) - (end - x)
+            if want < n:
+                continue
+            saved = self.matcher.state()
+            pieces = []
+            y = refs_at
+            loose = refs_at
+            while y < x:
+                q = self.matcher.consume(y, x)
+                if q > y:
+                    if y > loose:
+                        pieces.append((loose, y))
+                    y = loose = min(q, x)
+                else:
+                    y += 1
+            if x > loose:
+                pieces.append((loose, x))
+            refs = self._actor_list(pkg, d, pieces, n, sum(z - a for a, z in pieces) - want)
+            if refs is None:
+                self.matcher.restore(saved)
+                continue
+            return Cut(d[p:refs_at] + refs + d[x:end], [], end - p, 0)
+        return None
+
+    def _actor_list(self, pkg, d, pieces, n, extra):
+        """The actor list's bytes from the pieces of its span the matcher left, without extra bytes of other reads:
+        the smallest pieces are dropped first, so that n distinct actors (or None) remain. None when no choice
+        fits."""
+        if extra < 0:
+            return None
+
+        def parse(keep):
+            r = Reader(b''.join(d[a:z] for a, z in keep))
+            refs = []
+            try:
+                while r.p < len(r.d):
+                    refs.append(pkg.profile.read_index(r))
+            except FormatError:
+                return None
+            real = [x for x in refs if x]
+            if len(refs) != n or len(set(real)) != len(real) or any(not 0 < x <= len(pkg.exports) for x in real):
+                return None
+            return r.d
+        if extra == 0:
+            return parse(pieces)
+        small = sorted((z - a, k) for k, (a, z) in enumerate(pieces) if z - a <= 16)
+        for count in range(1, min(len(small), 6) + 1):
+            for drop in itertools.combinations(small, count):
+                if sum(sz for sz, _ in drop) != extra:
+                    continue
+                gone = {k for _, k in drop}
+                got = parse([pc for k, pc in enumerate(pieces) if k not in gone])
+                if got is not None:
+                    return got
+        return None
 
     def take(self, sp, i, c):
         if sp.pkg.export_class(i) not in TEXTURES + ('StaticMesh',):
@@ -1051,6 +1168,14 @@ class Replay:
                 pkg.profile.skip_frame(r, e.flags)
             end = tag_refs(pkg, self.known.types, pkg.export_class(i).lower(), c.data, r.p, len(c.data), refs)
             cls = pkg.export_class(i)
+            if sp is self.packages[0]:
+                for t in ue2fmt.tags(pkg, c.data, e.flags):
+                    if t.type == ue2fmt.ARRAY and t.name(pkg) == 'PathList':
+                        v = Reader(c.data, t.value_at, t.end)
+                        order = [pkg.profile.read_index(v) - 1 for _ in range(v.index())]
+                        self.path_order[i] = order
+                        for j in order:
+                            self.paths.setdefault(j, i)
             if cls == 'Level':
                 refs += level_refs(pkg, c.data, e.flags)[0]
             elif cls == 'TerrainInfo':
@@ -1060,9 +1185,9 @@ class Replay:
         except FormatError:
             pass
         for ref in list(refs) + list(c.refs):
-            self.create(sp, ref)
+            self.create(sp, ref, i)
 
-    def create(self, sp, ref):
+    def create(self, sp, ref, by=None):
         """The loader created the object ref of sp refers to: queue it (after its outers) when the stream holds it
         and it is not loaded yet."""
         target = self.resolve(sp, ref)
@@ -1114,11 +1239,12 @@ class Replay:
                     p = q
                     continue
             found = None
-            for sp, i in self.pending[:self.PENDING]:
+            for k, (sp, i) in enumerate(self.pending[:self.PENDING]):
                 if sp.header.start > p:
                     continue        # no export data before its package's linker read the tables
                 c = self.cut(sp, i, p)
-                if c is not None:
+                # past the front of the queue only a start that cannot be a chance (a few bytes) is taken
+                if c is not None and (k == 0 or self.strong(sp, i, c)):
                     found = (sp, i, c)
                     break
             if found is None:
@@ -1126,7 +1252,7 @@ class Replay:
                 for sp, i in self.passed[-self.PENDING:]:
                     if i not in sp.cuts:
                         c = self.cut(sp, i, p, pieced=False)
-                        if c is not None:
+                        if c is not None and self.strong(sp, i, c):
                             found = (sp, i, c)
                             break
             if found is None:
@@ -1141,11 +1267,13 @@ class Replay:
                     loose = p
                 p += 1
                 continue
-            sp, i, c = found
+            sp, i, c = self.reidentify(*found)
             loose = self._settle(loose, p)
-            if (sp, i) in self.pending:
+            self.trace.append((p, sp.name, i, self.pending.index((sp, i)) if (sp, i) in self.pending else
+                               'passed' if (sp, i) in self.passed else 'recognised'))
+            k = self.pending.index((sp, i)) if (sp, i) in self.pending else None
+            if k is not None and k < self.PENDING:
                 # what the queue held before it was not where the loader would have read it
-                k = self.pending.index((sp, i))
                 self.passed.extend(self.pending[:k])
                 del self.pending[:k]
             self.take(sp, i, c)
@@ -1153,6 +1281,7 @@ class Replay:
             if sp.pkg.export_class(i) == 'Level':
                 p = self._level_model(sp, i, p)
         self._settle(loose, self.end)
+        self.settle_paths()
         for sp, i in self.passed + self.pending:
             if i not in sp.cuts:
                 self.missing.append((sp.name, i))
@@ -1177,6 +1306,79 @@ class Replay:
                 return p + c.taken
         return p
 
+    def reidentify(self, sp, i, c):
+        """A ReachSpec cut is the one its own data names: the first ReachSpec of that size, not cut yet, in the
+        PathList of its Start (the NavigationPoint whose PathList holds it, AddReachSpec), when that is known.
+        Every ReachSpec of a level looks alike but for Start and End: the queue alone cannot tell two of one size
+        apart."""
+        pkg = sp.pkg
+        if sp is not self.packages[0] or pkg.export_class(i) != 'ReachSpec':
+            return sp, i, c
+        start = None
+        try:
+            for t in ue2fmt.tags(pkg, c.data, pkg.exports[i].flags):
+                if t.name(pkg) == 'Start' and t.type == ue2fmt.OBJECT:
+                    start = pkg.profile.read_index(Reader(c.data, t.value_at, t.end)) - 1
+        except FormatError:
+            return sp, i, c
+        if self.paths.get(i) == start:
+            return sp, i, c
+        for j in self.path_order.get(start, ()):
+            if j not in sp.cuts and pkg.exports[j].size == len(c.data) and pkg.export_class(j) == 'ReachSpec':
+                return sp, j, c
+        return sp, i, c
+
+    def settle_paths(self):
+        """Every ReachSpec cut, given to the PathList its Start names: each NavigationPoint's ReachSpecs, in the
+        order the stream holds them, fill its PathList's entries of their size in order (reidentify() does it as
+        they are cut; this settles the ones cut before their NavigationPoint's PathList was read)."""
+        if not self.packages:
+            return
+        sp = self.packages[0]
+        pkg = sp.pkg
+        specs = [(p, i) for p, name, i, _ in self.trace if name == sp.name and i in sp.cuts and
+                 pkg.export_class(i) == 'ReachSpec']
+        by_start = {}
+        for p, i in sorted(specs):
+            c = sp.cuts[i]
+            try:
+                for t in ue2fmt.tags(pkg, c.data, pkg.exports[i].flags):
+                    if t.name(pkg) == 'Start' and t.type == ue2fmt.OBJECT:
+                        start = pkg.profile.read_index(Reader(c.data, t.value_at, t.end)) - 1
+                        by_start.setdefault(start, []).append(i)
+            except FormatError:
+                pass
+        moved = {}
+        for start, cut in by_start.items():
+            entries = [j for j in self.path_order.get(start, ()) if pkg.export_class(j) == 'ReachSpec']
+            if sorted(entries) == sorted(cut):
+                continue
+            free = list(entries)
+            for i in cut:
+                size = len(sp.cuts[i].data)
+                j = next((j for j in free if pkg.exports[j].size == size), None)
+                if j is None:
+                    continue
+                free.remove(j)
+                if j != i:
+                    moved[j] = sp.cuts[i]
+        if moved:
+            for j, c in list(moved.items()):
+                sp.cuts[j] = c
+            owned = {i for cut in by_start.values() for i in cut}
+            # an export whose data went to another and got none back has no data
+            given = {id(c) for c in moved.values()}
+            for i in owned:
+                if i not in moved and id(sp.cuts.get(i)) in given:
+                    del sp.cuts[i]
+            self.settled = len(moved)
+
+    STRONG = 16         # bytes of tags from which a start found away from the queue's front is taken
+
+    def strong(self, sp, i, c):
+        """Whether a cut is no chance match: long enough, or a class whose layout was checked."""
+        return len(c.data) >= self.STRONG or sp.pkg.export_class(i) in TEXTURES + ('StaticMesh', 'Model', 'Level')
+
     def recognise(self, p):
         """An export at p the queue did not name, by its data: (package, index, Cut) or None."""
         d = self.d
@@ -1189,7 +1391,7 @@ class Replay:
                 if head is None:
                     continue
                 found = None
-                for i in sp.by_size(head, flags):
+                for i in sp.by_size(head, flags) if head >= self.STRONG else ():
                     if i not in sp.cuts:
                         c = self.cut(sp, i, p, pieced=False)
                         if c is not None:
@@ -1228,6 +1430,31 @@ class Replay:
             return None
         c = self.cut(sp, i, p)
         return None if c is None else (sp, i, c)
+
+
+def level_tail(d, at, end, pkg):
+    """The end of ULevel::Serialize's data after the actors, from its URL at d[at] (FURL: protocol, host, map,
+    portal, options, port, valid), the Model (which must be one), ApproxTime, FirstDeleted, the 16 text blocks
+    and the travel info; None when that does not parse."""
+    prof = pkg.profile
+    try:
+        r = Reader(d, at, end)
+        for _ in range(4):
+            _skip_fstring(r, pkg)
+        for _ in range(prof.read_index(r)):
+            _skip_fstring(r, pkg)
+        r.take(8)
+        model = prof.read_index(r)
+        if not 0 < model <= len(pkg.exports) or pkg.export_class(model - 1) != 'Model':
+            return None
+        r.take(4)
+        for _ in range(17):
+            prof.read_index(r)
+        for _ in range(2 * prof.read_index(r)):
+            _skip_fstring(r, pkg)
+        return r.p
+    except FormatError:
+        return None
 
 
 def level_model_ref(data, flags, pkg):

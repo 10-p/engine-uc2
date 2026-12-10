@@ -18,8 +18,9 @@ Inputs (recognised by themselves; --source xbox|epic when one is not)
                  together. --pc-packages <dir> takes PC-format packages from a folder instead.
   Epic's tree    uc2-avaris-2226: the PC-format packages (Maps/, Textures/, StaticMeshes/, Animations/), System/, the
                  XACT project with its WAVs (Sounds/Avaris.xap, SoundData/, Music/) and the XMV movies.
-  an archive disc  a disc folder whose packages are in a module archive, System/*.umd (xumd.py), and in linear-load
-                 streams, System/*.lin (xlin.py): Unreal Championship. The archive's members are copied as they are
+  an archive disc  a disc folder whose packages are in a module archive, System/*.umd (or a gzip of one, the preview
+                 build's XboxGame.gz; xumd.py), and in linear-load streams, System/*.lin (xlin.py): Unreal
+                 Championship. The archive's members are copied as they are
                  into the folders their archive paths name; the packages only the streams hold (the maps, the
                  maps' static mesh packages) are rebuilt from them in their own format (cook-lin-packages.py).
                  Beside them: the localisation, Build.ini, the disc's Default.ini and DefUser.ini (as DefaultXbox.ini
@@ -515,7 +516,7 @@ def looks_like(listing):
     """'epic', 'xbox', 'umd' or None, from the folders only Epic's tree or only a disc has."""
     if listing.has('SoundData') or listing.find('Maps', '.unr'):
         return 'epic'
-    if listing.find('System', '.umd'):
+    if listing.find('System', '.umd') or listing.find('System', '.gz') and listing.find('System', '.lin'):
         return 'umd'
     if listing.find('XboxMaps', '.lin') or listing.has('default.xbe') or not listing.has('Maps'):
         return 'xbox' if listing.has('System') else None
@@ -907,9 +908,13 @@ def copy_archive_disc(args, src, out, log):
     sysdir = find_ci(src, 'System')
     expanded = os.path.join(out.work, 'umd')
     for f in sorted(os.listdir(sysdir)):
-        if not f.lower().endswith('.umd'):
+        if not f.lower().endswith(('.umd', '.gz')):
             continue
-        with xumd.Archive(os.path.join(sysdir, f)) as a:
+        try:
+            a = xumd.Archive(os.path.join(sysdir, f))
+        except (xumd.UmdError, OSError):
+            continue
+        with a:
             say('  expanding System/%s: %d members' % (f, len(a.items)))
             for k, item in enumerate(a.items):
                 parts = item[0].replace('\\', '/').split('/')

@@ -7,12 +7,14 @@ end: u32 magic 0x9FE3C5A3, i32 directory offset, i32 file size, i32 version (1),
 compact-index count of items, each an FString name (compact-index length counting the NUL, then the characters), u32
 offset, u32 size and u32 flags. Names are paths relative to the game folder with backslashes
 (System\\Core.u, Textures\\X.utx). Read through a linear-load recording, the same header and directory appear at
-the start of every stream (tools/xlin.py).
+the start of every stream (tools/xlin.py). A gzip of an archive is read the same way.
 
   tools/xumd.py list <archive.umd>                         every member with its offset and size
   tools/xumd.py extract <archive.umd> <dir> [<name>...]    every member (or the named ones) under <dir>, in its folder
 """
 
+import gzip
+import io
 import os
 import struct
 import sys
@@ -77,7 +79,13 @@ class Archive:
     def __init__(self, path):
         self.path = path
         self.f = open(path, 'rb')
-        self.size = os.fstat(self.f.fileno()).st_size
+        if self.f.read(2) == b'\x1f\x8b':
+            # a gzip of an archive (the 2002 preview build's XboxGame.gz): read from memory
+            self.f.close()
+            with gzip.open(path, 'rb') as g:
+                self.f = io.BytesIO(g.read())
+        self.f.seek(0, 2)
+        self.size = self.f.tell()
         if self.size < TRAILER:
             raise UmdError('%s: too small for a module archive' % path)
         self.f.seek(self.size - TRAILER)
