@@ -194,6 +194,8 @@ class Types:
                                                                 ('ObjectProperty', 1, 0, None, None, 0)])
         self.fields[('staticmesh', 'materials')] = (
             'ArrayProperty', 1, 0, None, ('StructProperty', 1, 0, 'staticmesh.staticmeshmaterial', None, 0), 0)
+        self.props['staticmesh'] = {'materials', 'usesimplelinecollision', 'usesimpleboxcollision',
+                                    'usesimplekarmacollision', 'usevertexcolor'}
 
     def add(self, pkg):
         exports = pkg.exports

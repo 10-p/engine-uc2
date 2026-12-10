@@ -288,13 +288,26 @@ def find_file(root, member):
 
 def replay_cut(pkg, i, raw, spans):
     """Export i's data from an engine replay's file bytes raw and the ranges it read: (data, lazy, skipped, gaps)
-    as a cut gives them, or None. An export read whole is taken as it is (its SeekPos made relative); a texture
-    whose mips were not all read keeps the ones read and writes the others empty."""
+    as a cut gives them, or None. An export read whole is taken as it is (its SeekPos made relative); a static
+    mesh read whole but for its RawTriangles gets them empty; a texture whose mips were not all read keeps the
+    ones read and writes the others empty."""
     e = pkg.exports[i]
     a, b = e.offset, e.offset + e.size
     if covered(spans, a, b):
         data, lazy = ue2lin.lazy_bytes(raw[a:b], a)
         return data, lazy, 0, []
+    if pkg.export_class(i) == 'StaticMesh':
+        # read whole but for RawTriangles, which the loader skips: written empty, as the cut writes it
+        try:
+            data = raw[a:b]
+            head = ue2fmt.tags_end(pkg, data, e.flags)
+            k, _ = ue2lin.staticmesh_layout(data, head, len(data), pkg.profile)
+            v = struct.unpack_from('<i', data, k)[0] - a
+            if not k + 4 <= v <= len(data) or not covered(spans, a, a + k + 4) or not covered(spans, a + v, b):
+                return None
+            return data[:k] + struct.pack('<i', k + 5) + b'\0' + data[v:], [k], v - (k + 4), []
+        except (ue2fmt.FormatError, struct.error):
+            return None
     if pkg.export_class(i) not in ue2lin.TEXTURES:
         return None
     try:
