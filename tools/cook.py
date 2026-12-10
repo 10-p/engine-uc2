@@ -106,7 +106,7 @@ SCRIPTS = ('cook-xbox-packages.py', 'cook-audio.py', 'cook-movies.py', 'cookprog
            'uc2xpr.py',
            'uc2xbsp.py', 'uc2xtex.py', 'uc2xmesh.py', 'uc2xrawtri.py', 'uc2xorder.py', 'uc2xstrip.py', 'uc2xmat.py',
            'uc2xskel.py', 'uc2xterrain.py', 'uc2xtables.py', 'uc2xrefs.py', 'uc2types.py', 'scripts/ucpkg.py',
-           'uc2xwb.py', 'uc2xsb.py', 'xumd.py', 'xlin.py')
+           'uc2xwb.py', 'uc2xsb.py', 'xumd.py', 'xlin.py', 'ue2fmt.py')
 # Standard modules the cook's scripts import that a Python build can lack.
 MODULES = ('zlib', 'gzip', 'json', 'hashlib', 'concurrent.futures', 'multiprocessing', 'difflib', 'array')
 

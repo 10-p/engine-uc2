@@ -45,7 +45,8 @@ import os
 import re
 import struct
 
-from uc2xpkg import Reader, FormatError, skip_stack
+import ue2fmt
+from uc2xpkg import Reader, FormatError
 
 # ETextureFormat (Engine/Inc/UnRenderResource.h)
 TEXF_P8, TEXF_RGBA7, TEXF_RGB16, TEXF_DXT1, TEXF_RGB8, TEXF_RGBA8 = 0, 1, 2, 3, 4, 5
@@ -79,49 +80,27 @@ def read_tags(pkg, data, flags, pos=0):
     """The state frame and tagged properties of an export: ({(name, index): value}, offset of the native data,
     which is uc2xpkg.object_head_end's). Byte, int and object values come back as ints, bools as bools, the rest
     as raw bytes."""
-    none = pkg.none_index()
-    r = Reader(data, pos)
-    skip_stack(r, flags)
     props = {}
+    it = ue2fmt.tags(pkg, data, flags, pos)
+    compact = pkg.profile.family == 'ue2-ut'
     while True:
-        ver = r.u8()
-        key = r.i32()
-        if ver == 0:
-            if key == none:
-                break
-            name = pkg.name(key)
-        else:
-            if key == 0:
-                break
-            name = pkg.ref_path(key).split('.')[-1]
-        info = r.u8()
-        typ = info & 0x0F
-        if ver == 0 and typ == 10:
-            r.i32()
-        size = {0x00: 1, 0x10: 2, 0x20: 4, 0x30: 12, 0x40: 16}.get(info & 0x70)
-        if size is None:
-            size = {0x50: r.u8, 0x60: r.u16, 0x70: r.i32}[info & 0x70]()
-        index = 0
-        if info & 0x80 and typ != 3:
-            b = r.u8()
-            if b & 0x80 == 0:
-                index = b
-            elif b & 0xC0 == 0x80:
-                index = ((b & 0x7F) << 8) | r.u8()
-            else:
-                c = r.take(3)
-                index = ((b & 0x3F) << 24) | (c[0] << 16) | (c[1] << 8) | c[2]
-        if typ == 3:
-            props[(name, index)] = bool(info & 0x80)
+        try:
+            t = next(it)
+        except StopIteration as stop:
+            return props, stop.value
+        key = (t.name(pkg), t.index)
+        if t.type == ue2fmt.BOOL:
+            props[key] = t.bool_value
             continue
-        raw = r.take(size)
-        if typ == 1 and size == 1:
-            props[(name, index)] = raw[0]
-        elif typ in (2, 5) and size == 4:
-            props[(name, index)] = struct.unpack('<i', raw)[0]
+        raw = data[t.value_at:t.end]
+        if t.type == ue2fmt.BYTE and t.size == 1:
+            props[key] = raw[0]
+        elif t.type in (ue2fmt.INT, ue2fmt.OBJECT) and t.size == 4 and not (compact and t.type == ue2fmt.OBJECT):
+            props[key] = struct.unpack('<i', raw)[0]
+        elif compact and t.type == ue2fmt.OBJECT:
+            props[key] = Reader(raw).index()
         else:
-            props[(name, index)] = raw
-    return props, r.p
+            props[key] = raw
 
 
 class TextureInfo:

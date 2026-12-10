@@ -22,11 +22,12 @@ loaded on the Xbox and are not in the stream: they come back with no data.
 import os
 import struct
 
-TAG = 0x9E2A83C1
+import ue2fmt
+from ue2fmt import FormatError, Reader, RF_HasStack, TAG  # noqa: F401 (the converters import them from here)
+
 RF_LoadForClient = 0x00010000
 RF_LoadForServer = 0x00020000
 RF_LoadForEdit = 0x00040000
-RF_HasStack = 0x02000000
 RF_LoadRuntime = RF_LoadForClient | RF_LoadForServer
 
 
@@ -50,64 +51,6 @@ def files_in(root, rel, ext):
     if not d or not os.path.isdir(d):
         return []
     return sorted(os.path.join(d, f) for f in os.listdir(d) if f.lower().endswith(ext))
-
-
-class FormatError(Exception):
-    pass
-
-
-class Reader:
-    """Little-endian cursor over bytes."""
-
-    def __init__(self, data, pos=0, end=None):
-        self.d = data
-        self.p = pos
-        self.end = len(data) if end is None else min(end, len(data))
-
-    def take(self, n):
-        if n < 0 or self.p + n > self.end:
-            raise FormatError('read past end (%d+%d > %d)' % (self.p, n, self.end))
-        b = self.d[self.p:self.p + n]
-        self.p += n
-        return b
-
-    def u8(self):
-        return self.take(1)[0]
-
-    def i16(self):
-        return struct.unpack('<h', self.take(2))[0]
-
-    def u16(self):
-        return struct.unpack('<H', self.take(2))[0]
-
-    def i32(self):
-        return struct.unpack('<i', self.take(4))[0]
-
-    def u32(self):
-        return struct.unpack('<I', self.take(4))[0]
-
-    def f32(self):
-        return struct.unpack('<f', self.take(4))[0]
-
-    def index(self):
-        """FCompactIndex before version 145: sign and 6 bits, then 7 bits per byte while the high bit is set."""
-        b0 = self.u8()
-        v = b0 & 0x3F
-        if b0 & 0x40:
-            shift = 6
-            while True:
-                b = self.u8()
-                v |= (b & 0x7F) << shift
-                shift += 7
-                if not b & 0x80:
-                    break
-        return -v if b0 & 0x80 else v
-
-    def count(self, limit=1 << 26):
-        n = self.i32()
-        if n < 0 or n > limit:
-            raise FormatError('bad array count %d at %d' % (n, self.p - 4))
-        return n
 
 
 class Export:
@@ -193,67 +136,58 @@ class Package:
         return i
 
     # -- reading
+    @property
+    def profile(self):
+        """The format of the package's tables and export data (ue2fmt.py)."""
+        return ue2fmt.profile(self.version, self.licensee)
+
     @staticmethod
     def _summary(r):
-        tag, ver, lic, flags = struct.unpack('<IHHI', r.take(12))
-        if tag != TAG:
-            raise FormatError('not a package')
-        counts = struct.unpack('<6i', r.take(24))
-        guid = r.take(16)
-        gens = [struct.unpack('<ii', r.take(8)) for _ in range(r.count(1000))]
-        return ver, lic, flags, counts, guid, gens
+        return ue2fmt.read_summary(r)
 
     def _idx(self, r):
-        return r.i32() if self.version >= 145 else r.index()
+        return self.profile.read_index(r)
 
     def _read_names(self, r, n):
-        for _ in range(n):
-            ln = r.count(4096) if self.version >= 145 else r.index()
-            s = r.take(ln)
-            self.names.append((s[:-1].decode('latin-1'), r.u32()))
+        self.names.extend(self.profile.read_names(r, n))
 
     def _read_imports(self, r, n):
-        for _ in range(n):
-            cp, cn = self._idx(r), self._idx(r)
-            pk = r.i16() if self.version >= 150 else r.i32()
-            on = self._idx(r)
-            self.imports.append((cp, cn, pk, on))
+        self.imports.extend(self.profile.read_imports(r, n))
 
     def _read_exports(self, r, n):
-        for _ in range(n):
-            if self.version >= 150:
-                # three SWORD fields written as two 32-bit indices and a 16-bit one, overlapping
-                h = struct.unpack('<5h', r.take(10))
-                cls, sup, pkg = h[0], h[2], h[4]
-            else:
-                cls, sup, pkg = self._idx(r), self._idx(r), r.i32()
-            nm, fl = self._idx(r), r.u32()
-            sz = self._idx(r)
-            off = self._idx(r) if sz else 0
+        for cls, sup, pkg, nm, fl, sz, off in self.profile.read_exports(r, n):
             self.exports.append(Export(cls, sup, pkg, nm, fl, sz, off))
 
     @classmethod
     def load(cls, path):
         with open(path, 'rb') as f:
             data = f.read()
-        p = cls()
+        p = cls.parse(data)
         p.path = path
-        r = Reader(data)
-        p.version, p.licensee, p.flags, counts, p.guid, p.gens = cls._summary(r)
-        nc, no, ec, eo, ic, io = counts
-        p._read_names(Reader(data, no), nc)
-        p._read_imports(Reader(data, io), ic)
-        p._read_exports(Reader(data, eo), ec)
-        for e in p.exports:
-            e.data = data[e.offset:e.offset + e.size] if e.size else b''
         return p
 
-    # -- writing (PC layout: names, export data, imports, exports)
-    def write(self, path, licensee=0):
+    @classmethod
+    def parse(cls, data, pos=0):
+        """The package whose file starts at data[pos] (offsets in its tables are from pos)."""
+        p = cls()
+        r = Reader(data, pos)
+        p.version, p.licensee, p.flags, counts, p.guid, p.gens = cls._summary(r)
+        nc, no, ec, eo, ic, io = counts
+        p._read_names(Reader(data, pos + no), nc)
+        p._read_imports(Reader(data, pos + io), ic)
+        p._read_exports(Reader(data, pos + eo), ec)
+        for e in p.exports:
+            e.data = data[pos + e.offset:pos + e.offset + e.size] if e.size else b''
+        return p
+
+    # -- writing (names, export data, imports, exports)
+    def write(self, path, licensee=None):
+        """The package as a file, in its profile's format with licensee (default: its own)."""
+        lic = self.licensee if licensee is None else licensee
+        prof = ue2fmt.profile(self.version, lic)
         names = bytearray()
         for s, fl in self.names:
-            b = s.encode('latin-1') + b'\0'
-            names += struct.pack('<i', len(b)) + b + struct.pack('<I', fl)
+            names += prof.pack_name(s, fl)
         head = 12 + 24 + 16 + 4 + 8 * len(self.gens or [None])
         body = bytearray()
         offsets = []
@@ -269,21 +203,15 @@ class Package:
             pos += len(d)
         imports = bytearray()
         for cp, cn, pk, on in self.imports:
-            imports += struct.pack('<iihi', cp, cn, pk, on)
+            imports += prof.pack_import(cp, cn, pk, on)
         import_off = pos
         exports = bytearray()
         for e, off in zip(self.exports, offsets):
-            d = e.data or b''
-            exports += struct.pack('<5h', e.cls, e.sup, e.sup, e.pkg, e.pkg)
-            exports += struct.pack('<iIi', e.name, e.flags, len(d))
-            if d:
-                exports += struct.pack('<i', off)
+            exports += prof.pack_export(e.cls, e.sup, e.pkg, e.name, e.flags, len(e.data or b''), off)
         export_off = import_off + len(imports)
-        summary = struct.pack('<IHHI', TAG, self.version, licensee, self.flags)
-        summary += struct.pack('<6i', len(self.names), head, len(self.exports), export_off,
-                               len(self.imports), import_off)
         gens = self.gens or [(len(self.exports), len(self.names))]
-        summary += self.guid + struct.pack('<i', len(gens)) + b''.join(struct.pack('<ii', *g) for g in gens)
+        summary = ue2fmt.pack_summary(self.version, lic, self.flags, (
+            len(self.names), head, len(self.exports), export_off, len(self.imports), import_off), self.guid, gens)
         with open(path, 'wb') as f:
             f.write(summary + names + body + imports + exports)
 
@@ -291,79 +219,40 @@ class Package:
 # ---------------------------------------------------------------------------------------------------------------
 # Object layout helpers shared by the delineariser and the class converters
 # ---------------------------------------------------------------------------------------------------------------
-def skip_stack(r, flags):
-    """UObject::Serialize's state frame (RF_HasStack): node, state node, probe mask, latent action, code offset."""
-    if flags & RF_HasStack:
-        node = r.i32()
-        r.i32()
-        r.take(8)
-        r.take(2)
-        if node:
-            r.i32()
+class _NoTables:
+    """A stand-in for a package when only the format is known: tags end at name 0."""
+    profile = ue2fmt.UC2
+    names = imports = exports = ()
+
+    @staticmethod
+    def none_index():
+        return 0
 
 
-def skip_tagged(r, none=0):
-    """FPropertyTag stream up to its terminator (UnClass.cpp, FPropertyTag<<): by name (ver 0), ended by the
-    name 'None' (index none), or by reference (ver 1), ended by a null property."""
-    while True:
-        ver = r.u8()
-        key = r.i32()
-        if ver == 0 and key == none:
-            return
-        if ver != 0 and key == 0:
-            return
-        info = r.u8()
-        if ver == 0 and info & 0x0F == 10:
-            r.i32()
-        sz = {0x00: 1, 0x10: 2, 0x20: 4, 0x30: 12, 0x40: 16}.get(info & 0x70)
-        if sz is None:
-            sz = {0x50: r.u8, 0x60: r.u16, 0x70: r.i32}[info & 0x70]()
-        if info & 0x80 and info & 0x0F != 3:
-            b = r.u8()
-            if b & 0x80:
-                r.take(1 if b & 0xC0 == 0x80 else 3)
-        if info & 0x0F != 3:
-            r.take(sz)
+def skip_stack(r, flags, pkg=None):
+    """UObject::Serialize's state frame (RF_HasStack), in pkg's format (default: version 151)."""
+    (pkg.profile if pkg is not None else ue2fmt.UC2).skip_frame(r, flags)
 
 
 def drop_tags(data, flags, pkg, names):
     """The object's data without the tagged properties whose names are in names (lower case); the state frame
     and the native data stay as they are."""
     r = Reader(data)
-    skip_stack(r, flags)
+    skip_stack(r, flags, pkg)
     out = bytearray(data[:r.p])
-    none = pkg.none_index()
-    while True:
-        start = r.p
-        ver = r.u8()
-        key = r.i32()
-        if (ver == 0 and key == none) or (ver != 0 and key == 0):
-            out += data[start:]
-            return bytes(out)
-        name = pkg.name(key) if ver == 0 else pkg.ref_path(key).rsplit('.', 1)[-1]
-        info = r.u8()
-        if ver == 0 and info & 0x0F == 10:
-            r.i32()
-        sz = {0x00: 1, 0x10: 2, 0x20: 4, 0x30: 12, 0x40: 16}.get(info & 0x70)
-        if sz is None:
-            sz = {0x50: r.u8, 0x60: r.u16, 0x70: r.i32}[info & 0x70]()
-        if info & 0x80 and info & 0x0F != 3:
-            b = r.u8()
-            if b & 0x80:
-                r.take(1 if b & 0xC0 == 0x80 else 3)
-        if info & 0x0F != 3:
-            r.take(sz)
-        if name.lower() not in names:
-            out += data[start:r.p]
+    last = r.p
+    for t in ue2fmt.tags(pkg, data, flags):
+        if t.name(pkg).lower() not in names:
+            out += data[t.start:t.end]
+        last = t.end
+    out += data[last:]
+    return bytes(out)
 
 
 def object_head_end(data, flags, pkg=None, pos=0):
     """Offset where an object's native data starts: after the state frame and the tagged properties. pkg gives
-    the index of the name 'None' (the by-name terminator; packages that store tags by reference have none)."""
-    r = Reader(data, pos)
-    skip_stack(r, flags)
-    skip_tagged(r, pkg.none_index() if pkg is not None else 0)
-    return r.p
+    the format and the index of the name 'None' (without it: version 151, the tags ending at name 0)."""
+    return ue2fmt.tags_end(pkg if pkg is not None else _NoTables, data, flags, pos)
 
 
 # Model (Engine/Src/UnModel.cpp, UModel::Serialize) up to and with its Polys reference, Xbox layout
@@ -482,52 +371,32 @@ TAG_SIZES = {1: (1,), 2: (4,), 4: (4,), 5: (4,), 6: (4,), 8: (4,), 11: (12,), 12
 def check_object_head(data, flags, pkg, pos=0, size=None):
     """Parse an object's state frame and tags at pos strictly against pkg's tables: their length, or None."""
     nn, ni, ne = len(pkg.names), len(pkg.imports), len(pkg.exports)
-    none = pkg.none_index()
-    r = Reader(data, pos, None if size is None else pos + size)
+    prof = pkg.profile
+    compact = prof.family == 'ue2-ut'
+    it = ue2fmt.tags(pkg, data, flags, pos, None if size is None else pos + size, strict=True)
     try:
-        if flags & RF_HasStack:
-            node, state = r.i32(), r.i32()
-            if not (-ni <= node <= ne and -ni <= state <= ne):
-                return None
-            r.take(10)
-            if node:
-                r.i32()
         while True:
-            ver = r.u8()
-            if ver not in (0, 1):
-                return None
-            key = r.i32()
-            if ver == 0:
-                if not 0 <= key < nn:
-                    return None
-                if key == none:
-                    return r.p - pos
-            else:
-                if key == 0:
-                    return r.p - pos
-                if not -ni <= key < 0:
-                    return None
-            info = r.u8()
-            typ = info & 0x0F
+            try:
+                t = next(it)
+            except StopIteration as stop:
+                return stop.value - pos
+            typ = t.type
             if typ == 0 or typ > 15:
                 return None
-            if ver == 0 and typ == 10 and not 0 <= r.i32() < nn:
+            if t.struct is not None and not 0 <= t.struct < nn:
                 return None
-            sz = {0x00: 1, 0x10: 2, 0x20: 4, 0x30: 12, 0x40: 16}.get(info & 0x70)
-            if sz is None:
-                sz = {0x50: r.u8, 0x60: r.u16, 0x70: r.i32}[info & 0x70]()
-            if typ in TAG_SIZES and sz not in TAG_SIZES[typ]:
+            if typ in TAG_SIZES and not compact and t.size not in TAG_SIZES[typ]:
                 return None
-            if info & 0x80 and typ != 3:
-                b = r.u8()
-                if b & 0x80:
-                    r.take(1 if b & 0xC0 == 0x80 else 3)
-            if typ == 3:
-                continue
-            v = r.take(sz)
-            if typ in (5, 8) and not -ni <= struct.unpack('<i', v)[0] <= ne:
-                return None
-            if typ == 6 and not 0 <= struct.unpack('<i', v)[0] < nn:
+            if typ in (5, 6, 8):
+                vr = Reader(data, t.value_at, t.end)
+                v = prof.read_index(vr)
+                if compact and vr.p != t.end:
+                    return None
+                if typ in (5, 8) and not -ni <= v <= ne:
+                    return None
+                if typ == 6 and not 0 <= v < nn:
+                    return None
+            elif compact and typ in (1, 2, 4) and t.size != TAG_SIZES[typ][0]:
                 return None
     except FormatError:
         return None
