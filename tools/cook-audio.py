@@ -750,11 +750,16 @@ def shipped_only_banks(root, sounds_dir, say):
 
 def usound_report(folder, cues, say):
     """Every Sound object of the packages below folder (a game folder) against the cue names: the XACT subsystem
-    plays a USound by its path name in upper case, localised first (<NAME>_DET, ...), then plain."""
+    plays a USound by its path name in upper case, localised first (<NAME>_DET, ...), then plain. A sound plays only
+    when something refers to it: another package's import of it, or of a SoundGroup or ProceduralSound whose members
+    (Sounds, BaseSound) lead to it; the report says which sounds without a cue anything refers to."""
     import uc2xpkg
+    import ue2fmt
     langs = ('_DET', '_EST', '_FRT', '_ITT')
     have = {c.upper() for c in cues}
-    counts = collections.Counter()
+    sounds = {}                                 # Sound path -> 'cue', 'local:<langs>' or 'none'
+    members = {}                                # SoundGroup / ProceduralSound path -> member paths
+    used = collections.defaultdict(set)         # sound object path -> packages importing it
     for dirpath, _, files in sorted(os.walk(folder)):
         for fn in sorted(files):
             if not fn.lower().endswith(('.uax', '.u', '.ut2', '.utx', '.usx', '.ukx')):
@@ -766,20 +771,56 @@ def usound_report(folder, cues, say):
                 say('USOUND %s: not read (%s)' % (os.path.relpath(path, folder), ex))
                 continue
             root = os.path.splitext(fn)[0]
-            for i in range(len(pkg.exports)):
-                if pkg.export_class(i) != 'Sound':
-                    continue
-                name = ('%s.%s' % (root, pkg.export_path(i))).upper()
-                local = [lang for lang in langs if name + lang in have]
-                if name in have:
-                    counts['with a cue'] += 1
-                elif local:
-                    counts['with localised cues only'] += 1
-                    say('USOUND %s: no cue in the international language, only %s' % (name, ','.join(local)))
-                else:
-                    counts['with no cue'] += 1
-                    say('USOUND %s: no cue (silent on the Xbox too)' % name)
-    say('USounds of %s: %s' % (folder, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
+
+            def full(ref):
+                return (pkg.ref_path(ref) if ref < 0 else '%s.%s' % (root, pkg.ref_path(ref))).upper()
+            for i, im in enumerate(pkg.imports):
+                if pkg.name(im[1]) in ('Sound', 'SoundGroup', 'ProceduralSound'):
+                    used[full(-i - 1)].add(fn)
+            for i, e in enumerate(pkg.exports):
+                cls = pkg.export_class(i)
+                name = full(i + 1)
+                if cls == 'Sound':
+                    local = [lang for lang in langs if name + lang in have]
+                    sounds[name] = 'cue' if name in have else 'local:' + ','.join(local) if local else 'none'
+                elif cls in ('SoundGroup', 'ProceduralSound'):
+                    refs = []
+                    for t in ue2fmt.tags(pkg, e.data, e.flags):
+                        r = ue2fmt.Reader(e.data, t.value_at)
+                        if cls == 'SoundGroup' and t.name(pkg) == 'Sounds' and t.type == ue2fmt.ARRAY:
+                            refs += [r.index() for _ in range(r.index())]
+                        elif cls == 'ProceduralSound' and t.name(pkg) == 'BaseSound' and t.type == ue2fmt.OBJECT:
+                            refs.append(r.index())
+                    members[name] = [full(m) for m in refs if m]
+    reached = collections.defaultdict(set)      # Sound path -> the imported objects that lead to it
+
+    def walk(obj, top, seen):
+        if obj in seen:
+            return
+        seen.add(obj)
+        if obj in members:
+            for m in members[obj]:
+                walk(m, top, seen)
+        else:
+            reached[obj].add(top)
+    for obj in used:
+        walk(obj, obj, set())
+    counts = collections.Counter()
+    for name, state in sorted(sounds.items()):
+        refs = sorted(set().union(*[used[r] for r in reached[name]])) if name in reached else []
+        how = ('used by %s' % ', '.join(refs[:4]) + (' and %d more' % (len(refs) - 4) if len(refs) > 4 else '')
+               if refs else 'nothing refers to it')
+        if state == 'cue':
+            counts['with a cue'] += 1
+            continue
+        counts['%s, %s' % ('with localised cues only' if state != 'none' else 'with no cue',
+                           'used' if refs else 'unused')] += 1
+        if state != 'none':
+            say('USOUND %s: no cue in the international language, only %s (%s)' % (name, state[6:], how))
+        else:
+            say('USOUND %s: no cue, silent on the Xbox too (%s)' % (name, how))
+    say('USounds of %s: %s; %d sound objects imported by packages' % (
+        folder, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items())), len(used)))
 
 
 def project_from_banks(sounds_dir, say):
@@ -812,11 +853,16 @@ def project_from_banks(sounds_dir, say):
             entries = []
             for e, u in zip(xwb['entries'], used):
                 leaf = u[0]['name'] if u else 'Entry%d' % e['index']
-                entries.append(mknode('Entry', [
-                    ('Name', '%s\\%s' % (wbname, leaf)),
-                    ('File', '..\\Music\\%s.wav' % leaf if music else '..\\SoundData\\%s\\%s.wav' % (wbname, leaf)),
-                    ('Format Tag', 0), ('Channels', e['channels']), ('Sampling Rate', e['rate']),
-                    ('Bits Per Sample', 16)]))
+                items = [('Name', '%s\\%s' % (wbname, leaf)),
+                         ('File', '..\\Music\\%s.wav' % leaf if music else '..\\SoundData\\%s\\%s.wav' % (wbname, leaf)),
+                         ('Format Tag', 0), ('Channels', e['channels']), ('Sampling Rate', e['rate']),
+                         ('Bits Per Sample', 16)]
+                if e['loop'] and e['loop'][1]:
+                    # the entry's loop region (bytes of its own encoding) in bytes of the 16-bit wave it decodes to,
+                    # the unit of a project's Loop Region
+                    items += [('Loop Region Offset', uc2xwb.bank_frames(e, e['loop'][0]) * 2 * e['channels']),
+                              ('Loop Region Length', uc2xwb.bank_frames(e, e['loop'][1]) * 2 * e['channels'])]
+                entries.append(mknode('Entry', items))
             root.children.append(mknode('Wave Bank', [('Name', wbname), ('Bank File', files[wbname]),
                                                       ('Streaming', 1 if music else 0), ('From Binary', 1)], entries))
         sounds = []
