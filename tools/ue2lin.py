@@ -1417,7 +1417,7 @@ class Replay:
                 named |= set(real)
             elif not ok:
                 dirty.append(pieces[k])
-        # the longest run of references to unnamed actors in each other piece
+        # the longest run of references to unnamed actors in each other piece, one that ends it first
         for a, z in sorted(dirty, key=lambda pc: pc[0]):
             best = None
             s = a
@@ -1443,8 +1443,10 @@ class Replay:
                         end = r.p
                 except FormatError:
                     pass
-                if score >= 2 and (best is None or score > best[0]):
-                    best = (score, s, end, seen)
+                # a run that ends the piece (a class load follows its last actor) comes first
+                rank = (end == z, score)
+                if score >= 2 and (best is None or rank > best[0]):
+                    best = (rank, s, end, seen)
                 s += 1
             if best is not None:
                 kept.append((best[1], best[2]))
@@ -1460,27 +1462,59 @@ class Replay:
         got = fits(kept)
         if got is not None:
             return got
-        # the None references at the ends of runs are the uncertain ones: take some away or add some
+        # actors no run names, right after or before one: the known read next to them took their bytes by chance
+        if sum(z - a for a, z in kept) < want:
+            limit = pieces[-1][1]
+            for k in range(len(kept)):
+                a, z = kept[k]
+                nxt = kept[k + 1][0] if k + 1 < len(kept) else limit
+                r = Reader(d, z, nxt)
+                try:
+                    while r.p < nxt:
+                        x = prof.read_index(r)
+                        if not x or x not in actors or x in named:
+                            break
+                        named.add(x)
+                        z = r.p
+                except FormatError:
+                    pass
+                prev = kept[k - 1][1] if k else a
+                while k and a - 2 >= prev:
+                    x = prof.read_index(Reader(d, a - 2, a))
+                    if not x or x not in actors or x in named or d[a - 2] & 0x40 == 0:
+                        break
+                    named.add(x)
+                    a -= 2
+                kept[k] = (a, z)
+            got = fits(kept)
+            if got is not None:
+                return got
+        # the references at the ends of runs are the uncertain ones: take some away or add None ones
         count = sum(len(tokens(a, z)[0]) for a, z in kept)
-        short = n - count
-        if short != want - sum(z - a for a, z in kept):
-            return None
-        if short < 0:
-            ends = []
+        over = count - n
+        over_bytes = sum(z - a for a, z in kept) - want
+        if 0 < over <= 4 and over_bytes >= over:
+            ends = []           # (segment, side, references peeled, their bytes)
             for k, (a, z) in enumerate(kept):
-                if k and d[a] == 0:
-                    ends.append((k, 'head'))
-                if k < len(kept) - 1 and d[z - 1] == 0:
-                    ends.append((k, 'tail'))
-            for drop in itertools.combinations(ends, -short) if -short <= 6 else ():
-                segs = list(kept)
-                for k, side in drop:
-                    a, z = segs[k]
-                    segs[k] = (a + 1, z) if side == 'head' else (a, z - 1)
-                got = fits([sg for sg in segs if sg[1] > sg[0]])
-                if got is not None:
-                    return got
-        elif short > 0:
+                got = tokens(a, z)[0]
+                for m in range(1, min(3, len(got) - 1) + 1):
+                    if k:
+                        ends.append((k, 'head', m, got[m - 1][1] - got[0][0]))
+                    if k < len(kept) - 1:
+                        ends.append((k, 'tail', m, got[-1][1] - got[-m][0]))
+            for size in range(1, over + 1):
+                for drop in itertools.combinations(ends, size) if len(ends) <= 96 else ():
+                    if sum(m for _, _, m, _ in drop) != over or sum(sz for _, _, _, sz in drop) != over_bytes or \
+                            len({(k, side) for k, side, _, _ in drop}) != size:
+                        continue
+                    segs = list(kept)
+                    for k, side, m, sz in drop:
+                        a, z = segs[k]
+                        segs[k] = (a + sz, z) if side == 'head' else (a, z - sz)
+                    got = fits([sg for sg in segs if sg[1] > sg[0]])
+                    if got is not None:
+                        return got
+        elif over < 0 and over == over_bytes:
             taken = set()
             for a, z in kept:
                 taken.update(range(a, z))
@@ -1490,7 +1524,7 @@ class Replay:
                     ends.append((k, 'head'))
                 if d[z] == 0 and z not in taken and z < pieces[-1][1]:
                     ends.append((k, 'tail'))
-            for add in itertools.combinations(ends, short) if short <= 6 else ():
+            for add in itertools.combinations(ends, -over) if -over <= 6 else ():
                 segs = list(kept)
                 for k, side in add:
                     a, z = segs[k]

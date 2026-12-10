@@ -142,6 +142,32 @@ def merge_mips(pkg, i, a, b):
     return data, lazy, sum(gap for _, gap in gaps), gaps
 
 
+def settle(name, m, i, versions):
+    """One export's data from the streams that cut it: texture cuts that are views of one texture merge their
+    mips; otherwise the data most streams cut (the first stream's on a tie) wins and the others are reported."""
+    groups = []         # [cut, streams]
+    for cut, stream in versions:
+        for g in groups:
+            if g[0][0] == cut[0]:
+                g[1].append(stream)
+                break
+            if 'pkg' not in m:
+                m['pkg'] = build(name, m['tables'], {})
+            both = merge_mips(m['pkg'], i, g[0], cut)
+            if both is not None:
+                g[0] = both
+                g[1].append(stream)
+                break
+        else:
+            groups.append([cut, [stream]])
+    best = max(groups, key=lambda g: len(g[1]))
+    for g in groups:
+        if g is not best:
+            m['conflicts'].append('export %d: %s cut other data than %s (kept)' % (
+                i, ', '.join(g[1]), ', '.join(best[1])))
+    return best[0]
+
+
 def path_check(pkg):
     """(ReachSpecs whose Start is the NavigationPoint whose PathList holds them, ReachSpecs in PathLists): how far
     the cut assigned a level's ReachSpecs to the right exports."""
@@ -235,24 +261,19 @@ def main():
             report.append('    queued by the loader and not found: %s' % ', '.join(
                 '%d %s' % (v, k) for k, v in sorted(out['missing'].items())))
         for name, got in sorted(out['packages'].items()):
-            m = merged.setdefault(name, {'tables': got['tables'], 'cuts': {}, 'streams': [], 'conflicts': []})
+            m = merged.setdefault(name, {'tables': got['tables'], 'cuts': {}, 'streams': [], 'conflicts': [],
+                                         'versions': {}})
             m['streams'].append(os.path.basename(path))
             if got['tables'] != m['tables']:
                 m['conflicts'].append('%s: tables differ' % os.path.basename(path))
                 continue
             for i, cut in got['cuts'].items():
-                have = m['cuts'].get(i)
-                if have is None:
-                    m['cuts'][i] = cut
-                elif have[0] != cut[0]:
-                    if 'pkg' not in m:
-                        m['pkg'] = build(name, m['tables'], {})
-                    both = merge_mips(m['pkg'], i, have, cut)
-                    if both is None:
-                        m['conflicts'].append('%s: export %d differs' % (os.path.basename(path), i))
-                    else:
-                        m['cuts'][i] = both
+                m['versions'].setdefault(i, []).append((cut, os.path.basename(path)))
             report.append('    %s: %d exports' % (name, len(got['cuts'])))
+    for name in sorted(merged):
+        m = merged[name]
+        for i, versions in sorted(m['versions'].items()):
+            m['cuts'][i] = settle(name, m, i, versions)
     written = 0
     for name in sorted(merged):
         m = merged[name]
