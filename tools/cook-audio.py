@@ -20,6 +20,7 @@ The formats are specified in docs/porting/analysis/audio.md ("Cooked format"). U
 
   tools/cook-audio.py [--src <epic-sources or disc>] --out <dir> [--cache <dir>] [--jobs 6]
                       [--banks A_Music,A_Weapon] [--no-encode] [--quality 4] [--music-quality 5] [--no-xwb-sources]
+                      [--packages <game folder>]
 
 The waves taken from the shipped banks are decoded first, one bank per worker process, --jobs banks at a time; then
 --jobs ffmpeg processes encode the sources. Every wave, sound, bank and cue table is a progress line
@@ -349,6 +350,7 @@ class WaveEntry:
         self.loop = (0, 0)      # loop region in sample frames (start, length)
         self.ogg = None         # encoded cache file
         self.track = None       # music: the track name (Music/<track>.ogg), from the entry's file name
+        self.data = None        # music: the track's file, relative to Sounds/
         self.offset = self.size = 0
 
 
@@ -574,15 +576,14 @@ def sound_loops(sound):
 def read_xsb(path):
     with open(path, 'rb') as f:
         d = f.read()
-    magic, ver = struct.unpack_from('<4sH', d, 0)
-    if magic != b'SDBK':
-        raise ValueError('not an SDBK file')
-    wbtab = struct.unpack_from('<I', d, 8)[0]
-    _, hsize, nsounds, ncues, _, nwb = struct.unpack_from('<6H', d, 0x18)
-    name = d[0x28:0x38].split(b'\0')[0].decode('latin-1')
+    try:
+        ver, wbtab, _, _, nsounds, ncues, _, nwb, raw_name, cue0, cuesize = uc2xsb.header(d, path)
+    except uc2xsb.XsbError as ex:
+        raise ValueError(str(ex))
+    name = raw_name.split(b'\0')[0].decode('latin-1')
     cues = []
     for i in range(ncues):
-        fl, sidx, noff = struct.unpack_from('<HHI', d, 0x38 + 20 * i)
+        fl, sidx, noff = struct.unpack_from('<HHI', d, cue0 + cuesize * i)
         if not (0 < noff < len(d)):
             raise ValueError('cue %d: name offset 0x%x outside the file' % (i, noff))
         cues.append((d[noff:d.index(b'\0', noff)].decode('latin-1'), sidx))
@@ -747,6 +748,111 @@ def shipped_only_banks(root, sounds_dir, say):
                                                 for tr in s['tracks'])))
 
 
+def usound_report(folder, cues, say):
+    """Every Sound object of the packages below folder (a game folder) against the cue names: the XACT subsystem
+    plays a USound by its path name in upper case, localised first (<NAME>_DET, ...), then plain."""
+    import uc2xpkg
+    langs = ('_DET', '_EST', '_FRT', '_ITT')
+    have = {c.upper() for c in cues}
+    counts = collections.Counter()
+    for dirpath, _, files in sorted(os.walk(folder)):
+        for fn in sorted(files):
+            if not fn.lower().endswith(('.uax', '.u', '.ut2', '.utx', '.usx', '.ukx')):
+                continue
+            path = os.path.join(dirpath, fn)
+            try:
+                pkg = uc2xpkg.Package.load(path)
+            except (uc2xpkg.FormatError, OSError, UnicodeDecodeError, struct.error) as ex:
+                say('USOUND %s: not read (%s)' % (os.path.relpath(path, folder), ex))
+                continue
+            root = os.path.splitext(fn)[0]
+            for i in range(len(pkg.exports)):
+                if pkg.export_class(i) != 'Sound':
+                    continue
+                name = ('%s.%s' % (root, pkg.export_path(i))).upper()
+                local = [lang for lang in langs if name + lang in have]
+                if name in have:
+                    counts['with a cue'] += 1
+                elif local:
+                    counts['with localised cues only'] += 1
+                    say('USOUND %s: no cue in the international language, only %s' % (name, ','.join(local)))
+                else:
+                    counts['with no cue'] += 1
+                    say('USOUND %s: no cue (silent on the Xbox too)' % name)
+    say('USounds of %s: %s' % (folder, ', '.join('%d %s' % (v, k) for k, v in sorted(counts.items()))))
+
+
+def project_from_banks(sounds_dir, say):
+    """The project of a disc that ships none (Unreal Championship): every .xsb of Sounds/ (version 5 too, read by
+    tools/uc2xsb.py) with the wave banks it names, found among the .xwb by the name in their header. A wave entry is
+    named after the first sound that plays it; a bank whose waves only Music sounds play is a music bank, each wave
+    a track (Music/<Sound>.ogg)."""
+    root = mknode('Project', [('Signature', 'from the shipped banks'), ('Version', '-')],
+                  [mknode('Sound Category', [('Name', c)]) for c in ('Music', 'FX', 'Voice')])
+    files = {}
+    for fn in sorted(os.listdir(sounds_dir)):
+        if fn.lower().endswith('.xwb'):
+            files[uc2xwb.read_xwb(os.path.join(sounds_dir, fn))['name']] = fn
+    for fn in sorted(os.listdir(sounds_dir)):
+        if not fn.lower().endswith('.xsb'):
+            continue
+        x = uc2xsb.read_xsb(os.path.join(sounds_dir, fn), ('Music', 'FX', 'Voice'), ('0',))
+        players = {}
+        for s in x['sounds']:
+            for tr in s['tracks']:
+                for ev in tr:
+                    players.setdefault((ev['bank'], ev['entry']), []).append(s)
+        for wbname in x['wavebanks']:
+            if wbname not in files:
+                say('XSB %s: wave bank %s is not shipped' % (fn, wbname))
+                continue
+            xwb = uc2xwb.read_xwb(os.path.join(sounds_dir, files[wbname]))
+            used = [players.get((wbname, e['index']), []) for e in xwb['entries']]
+            music = all(u and all(s['category'] == 'Music' for s in u) for u in used)
+            entries = []
+            for e, u in zip(xwb['entries'], used):
+                leaf = u[0]['name'] if u else 'Entry%d' % e['index']
+                entries.append(mknode('Entry', [
+                    ('Name', '%s\\%s' % (wbname, leaf)),
+                    ('File', '..\\Music\\%s.wav' % leaf if music else '..\\SoundData\\%s\\%s.wav' % (wbname, leaf)),
+                    ('Format Tag', 0), ('Channels', e['channels']), ('Sampling Rate', e['rate']),
+                    ('Bits Per Sample', 16)]))
+            root.children.append(mknode('Wave Bank', [('Name', wbname), ('Bank File', files[wbname]),
+                                                      ('Streaming', 1 if music else 0), ('From Binary', 1)], entries))
+        sounds = []
+        for s in x['sounds']:
+            items = [('Name', s['name']), ('Priority', s['priority']), ('Volume', s['volume']), ('Pitch', s['pitch']),
+                     ('Headroom Boost', s['headroomboost']), ('3D', s['is3d'])]
+            if s['category'] != '-':
+                items.append(('Category', s['category']))
+            if s['layer'] != '-':
+                items.append(('Layer', s['layer']))
+            kids = []
+            if s['d3']:
+                d = s['d3']
+                kids.append(mknode('3D', [('Mode', d['mode']), ('Inside Cone Angle', d['cone_in']),
+                                          ('Outside Cone Angle', d['cone_out']), ('Cone Outside Volume', d['cone_vol']),
+                                          ('Minimum Distance', d['min']), ('Maximum Distance', d['max']),
+                                          ('Distance Factor', d['distfactor']), ('Rolloff Factor', d['rolloff']),
+                                          ('Doppler Factor', d['doppler'])]))
+            for tr in s['tracks']:
+                evs = []
+                for ev in tr:
+                    leaf = players[(ev['bank'], ev['entry'])][0]['name']
+                    evs.append(mknode('Play with Pitch and Volume Variation', [('Loop Count', ev['loops'])], [
+                        mknode('Registered Wave', [('Wave Bank', ev['bank']), ('Wave Entry', '%s\\%s' % (
+                            ev['bank'], leaf)), ('Wave Entry Index', ev['entry'])])]))
+                kids.append(mknode('Track', [], evs))
+            sounds.append(mknode('Sound', items, kids))
+        cues = [mknode('Cue', [('Name', c['name'])], [mknode('Sound', [('Sound', x['sounds'][c['sound']]['name']),
+                                                                       ('Sound Index', c['sound'])])])
+                for c in x['cues']]
+        root.children.append(mknode('Sound Bank', [('Name', x['name']), ('Bank File', fn)], sounds + cues))
+        say('XSB %s: version %d, %d sounds, %d cues, %d wave banks' % (fn, x['version'], len(x['sounds']),
+                                                                      len(x['cues']), len(x['wavebanks'])))
+    return root
+
+
 def music_from_xwb(xwb_path, wb, e, cache_dir):
     """A music track from its shipped bank (M_<Song>.xwb, one entry): Xbox ADPCM is decoded like any wave; WMA is
     stored as a whole ASF stream, which is taken out and decoded by ffmpeg to <cache>/xwb/<bank>.<index>.wav.
@@ -878,8 +984,10 @@ def cached_encode(job):
 
 def write_wavebank(wb, out_sounds, music_rel):
     lines = ['uc2wb %d' % FORMAT_VERSION]
+    # a music bank of several tracks (Unreal Championship's MUSIC) names each wave's file
+    per_wave = wb.music and len(wb.entries) > 1
     if wb.music:
-        data = music_rel.get(wb.name, '-')
+        data = '-' if per_wave else music_rel.get(wb.name, '-')
         lines.append('bank name=%s file=%s lang=%s data=%s stream=1 entries=%d' % (
             esc(wb.name), esc(wb.bank_file), wb.lang or '-', esc(data), len(wb.entries)))
     else:
@@ -891,9 +999,9 @@ def write_wavebank(wb, out_sounds, music_rel):
             lines.append('wave index=%d name=%s missing=%s src=%s' % (e.index, esc(e.name), esc(e.missing), esc(src)))
             continue
         h = e.header
-        lines.append('wave index=%d name=%s offset=%d size=%d rate=%d channels=%d frames=%d loop=%d,%d src=%s' % (
+        lines.append('wave index=%d name=%s offset=%d size=%d rate=%d channels=%d frames=%d loop=%d,%d src=%s%s' % (
             e.index, esc(e.name), e.offset, e.size, h['rate'], h['channels'], h['frames'], e.loop[0], e.loop[1],
-            esc(src)))
+            esc(src), ' data=%s' % esc(e.data) if per_wave else ''))
     with open(os.path.join(out_sounds, wb.stem + '.uc2wb'), 'w', newline='\n') as f:
         f.write('\n'.join(lines) + '\n')
 
@@ -984,6 +1092,8 @@ def main():
     ap.add_argument('--no-xwb-sources', action='store_true',
                     help='do not decode a wave whose source WAV is missing from the shipped .xwb (the cook of '
                          '2026-10-04: such entries are cooked as missing and their cues are silent)')
+    ap.add_argument('--packages', default='',
+                    help='a game folder whose packages\' Sound objects are checked against the cues (report)')
     ap.add_argument('--no-shipped-only', action='store_true',
                     help='do not cook the shipped banks the project lacks (A_Vehicle), read from their .xsb/.xwb')
     ap.add_argument('--relink-localised', action='store_true',
@@ -1006,11 +1116,16 @@ def main():
         report.append(msg)
 
     # --- parse + schema ----------------------------------------------------------------------------------
-    root = parse_xap(xap)
     unknown = []
-    counts = collections.Counter()
-    check_schema(root, '<root>', unknown, counts)
-    say('xap: %s, signature %s version %s' % (xap, root.get('Signature'), root.get('Version')))
+    if os.path.isfile(xap):
+        root = parse_xap(xap)
+        counts = collections.Counter()
+        check_schema(root, '<root>', unknown, counts)
+    else:
+        say('no %s: the project is read from the shipped banks' % xap)
+        root = project_from_banks(sounds_dir, say)
+    say('xap: %s, signature %s version %s' % (xap if os.path.isfile(xap) else sounds_dir, root.get('Signature'),
+                                              root.get('Version')))
     say('xap: %d wave banks, %d sound banks, %d sound groups, %d categories, %d layers' % (
         len(root.kids('Wave Bank')), len(root.kids('Sound Bank')), len(root.kids('Sound Group')),
         len(root.kids('Sound Category')), len(root.kids('Sound Layer'))))
@@ -1039,7 +1154,8 @@ def main():
     for wb in wavebanks:
         if wb.lang and wb.name not in base_by_name:
             say('WAVE BANK %s: localised bank without a base bank' % wb.bank_file)
-        if not wb.lang and wb.stem != wb.name:
+        # a bank's name has at most 15 characters (a 16-byte field): a longer file name starts with it
+        if not wb.lang and wb.stem != wb.name and not (len(wb.name) == 15 and wb.stem.startswith(wb.name)):
             say('WAVE BANK %s: file %s does not match its name' % (wb.name, wb.bank_file))
 
     src_index = SourceIndex(args.src)
@@ -1257,6 +1373,8 @@ def main():
                 cue_ok += 1
     say('cues resolved (base language): %d fully, %d partly, %d with no playable wave' % (
         cue_ok, cue_partial, cue_silent))
+    if args.packages:
+        usound_report(args.packages, [c['name'] for sb in soundbanks for c in sb.cues], say)
 
     # --- .xsb cross-check -----------------------------------------------------------------------------------
     xsb_files = {os.path.splitext(f)[0]: os.path.join(sounds_dir, f) for f in os.listdir(sounds_dir)
@@ -1397,14 +1515,13 @@ def main():
                 e.missing = 'encode-failed'
         if wb.music:
             ent = [e for e in wb.entries if not e.missing]
-            if len(wb.entries) != 1:
-                say('MUSIC bank %s has %d entries (one expected)' % (wb.bank_file, len(wb.entries)))
             for e in ent:
                 track = e.track
                 dst = os.path.join(out_music, track + '.ogg')
                 shutil.copyfile(jobs[(e.source, q)], dst)
                 e.offset, e.size = 0, os.path.getsize(dst)
-                music_rel[wb.name] = '../Music/%s.ogg' % track
+                e.data = '../Music/%s.ogg' % track
+                music_rel[wb.name] = e.data
                 total_music_bytes += e.size
             write_wavebank(wb, out_sounds, music_rel)
             continue

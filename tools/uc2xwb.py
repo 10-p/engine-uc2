@@ -1,7 +1,9 @@
 #!/usr/bin/env python3
 """uc2xwb.py: read the Xbox XACT wave banks (.xwb) that Unreal Championship 2 ships, and decode their waves.
 
-The format is the XDK's (XDK 5849 `xbox/include/xactwb.h`, version 3; every UC2 bank is version 3):
+The format is the XDK's (XDK 5849 `xbox/include/xactwb.h`, version 3; every UC2 bank is version 3). Version 2
+(XDK 4928, Unreal Championship) is the same but for its 36-byte bank data: no compact format, every entry in the full
+layout.
 
   WAVEBANKHEADER   0x00 'WBND'  u32 version (3)  4 x WAVEBANKREGION {u32 offset, u32 length}:
                    bank data, entry meta-data, entry names (empty in UC2), entry wave data
@@ -67,8 +69,8 @@ def read_xwb(path):
     sig, ver = struct.unpack_from('<4sI', d, 0)
     if sig != b'WBND':
         raise XwbError('%s: not a WBND file' % path)
-    if ver != 3:
-        raise XwbError('%s: wave bank version %d (only 3 is known)' % (path, ver))
+    if ver not in (2, 3):
+        raise XwbError('%s: wave bank version %d (2 and 3 are known)' % (path, ver))
     segs = [struct.unpack_from('<II', d, 8 + 8 * i) for i in range(4)]
     for i, (o, n) in enumerate(segs):
         if o + n > len(d):
@@ -76,7 +78,8 @@ def read_xwb(path):
     bd = segs[0][0]
     flags, count = struct.unpack_from('<II', d, bd)
     name = d[bd + 8:bd + 24].split(b'\0')[0].decode('latin-1')
-    mdsize, nmsize, align, cfmt = struct.unpack_from('<IIII', d, bd + 24)
+    mdsize, nmsize, align = struct.unpack_from('<III', d, bd + 24)
+    cfmt = struct.unpack_from('<I', d, bd + 36)[0] if ver >= 3 else 0
     wave0, wavelen = segs[3]
     ents = []
     if flags & FLAG_COMPACT:

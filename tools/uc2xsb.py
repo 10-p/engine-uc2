@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""uc2xsb.py: read the simple parts of a shipped Xbox XACT sound bank (.xsb, format version 11).
+"""uc2xsb.py: read the simple parts of a shipped Xbox XACT sound bank (.xsb, format version 11, and version 5 of
+XDK 4928, Unreal Championship's).
 
 The XDK documents no .xsb layout (xact.h only has the runtime API). What follows was decoded by comparing the 78
 shipped banks of the project with Sounds/Avaris.xap (tools/dev/audio-xsb-verify.py checks it). Only what a bank made of plain sounds needs is read; anything else
@@ -53,6 +54,12 @@ same layout):
        curve: 4 bytes 0, 4 points of (u16 x 0..65535, s16 y mB), 4 bytes 0 (every UC2 curve has 4 points)
   cue flags 1: queue
 
+Version 5 (Unreal Championship's Sounds/Everything.xsb and Media/Sound.xsb) is the same but for its header and its
+cues: no RPC area offset, so the counts are at 0x14 (u16 hash size, u16 0, u16 0, u16 sounds, u16 cues, u16 wave
+banks), the name at 0x20, then 16-byte cues from 0x30 (u16 flags, u16 sound, u32 name offset, u32 0xFFFFFFFF, u16 0,
+u16 hash link). Its sounds are the 20-byte records above with 0xFF in the I3DL2 byte (read as none); its 3D records
+have 8 bytes of 0 before the cone angles.
+
   tools/uc2xsb.py <bank.xsb>          print what is read
 """
 
@@ -89,6 +96,23 @@ def cstr(d, off):
     return d[off:end].decode('latin-1')
 
 
+def header(d, path):
+    """The layout of a bank by its version: (version, wave bank table, 3D table, RPC area or None, sounds, cues,
+    RPC records, wave banks, name, first cue, cue size)."""
+    magic, ver = struct.unpack_from('<4sH', d, 0)
+    if magic != b'SDBK':
+        raise XsbError('%s: not an SDBK file' % path)
+    if ver == 11:
+        wbtab, _, t3d, rpc = struct.unpack_from('<4I', d, 8)
+        _, _, nsounds, ncues, nrpc, nwb = struct.unpack_from('<6H', d, 0x18)
+        return ver, wbtab, t3d, rpc, nsounds, ncues, nrpc, nwb, d[0x28:0x38], 0x38, 20
+    if ver == 5:
+        wbtab, _, t3d = struct.unpack_from('<3I', d, 8)
+        _, _, _, nsounds, ncues, nwb = struct.unpack_from('<6H', d, 0x14)
+        return ver, wbtab, t3d, None, nsounds, ncues, 0, nwb, d[0x20:0x30], 0x30, 16
+    raise XsbUnsupported('%s: version %d (5 and 11 are read)' % (path, ver))
+
+
 def read_xsb(path, categories=('Music', 'FX', 'Voice'), layers=(), strict=True):
     """Returns dict(name, version, wavebanks, sounds, cues). Each sound: dict(name (of its first cue), priority,
     volume, volume_range, pitch, category, layer, headroomboost, i3dl2_flag, is3d, d3 (dict or None),
@@ -96,18 +120,12 @@ def read_xsb(path, categories=('Music', 'FX', 'Voice'), layers=(), strict=True):
     such a cue or sound is dict(unsupported=<reason>) instead (used by the verifier on the project's banks)."""
     with open(path, 'rb') as f:
         d = f.read()
-    magic, ver = struct.unpack_from('<4sH', d, 0)
-    if magic != b'SDBK':
-        raise XsbError('%s: not an SDBK file' % path)
-    if ver != 11:
-        raise XsbUnsupported('%s: version %d (11 is read)' % (path, ver))
-    wbtab, _, t3d, _ = struct.unpack_from('<4I', d, 8)
-    _, _, nsounds, ncues, _, nwb = struct.unpack_from('<6H', d, 0x18)
-    name = d[0x28:0x38].split(b'\0')[0].decode('latin-1')
+    ver, wbtab, t3d, _, nsounds, ncues, _, nwb, raw_name, cue0, cuesize = header(d, path)
+    name = raw_name.split(b'\0')[0].decode('latin-1')
     wavebanks = [d[wbtab + 16 * i:wbtab + 16 * i + 16].split(b'\0')[0].decode('latin-1') for i in range(nwb)]
     cues = []
     for i in range(ncues):
-        fl, si, noff, var, _, _, _ = struct.unpack_from('<HHIIHHI', d, 0x38 + 20 * i)
+        fl, si, noff, var = struct.unpack_from('<HHII', d, cue0 + cuesize * i)
         c = dict(name=cstr(d, noff), sound=si)
         if fl != 0 or var != 0xFFFFFFFF:
             if strict:
@@ -121,11 +139,11 @@ def read_xsb(path, categories=('Music', 'FX', 'Voice'), layers=(), strict=True):
         elif si >= nsounds:
             raise XsbError('cue %d: sound %d of %d' % (i, si, nsounds))
         cues.append(c)
-    base = 0x38 + 20 * ncues
+    base = cue0 + cuesize * ncues
     sounds = []
     for i in range(nsounds):
         try:
-            sounds.append(read_sound(d, base, i, t3d, wavebanks, categories, layers))
+            sounds.append(read_sound(d, base, i, t3d, wavebanks, categories, layers, ver))
         except XsbUnsupported as ex:
             if strict:
                 raise
@@ -138,10 +156,12 @@ def read_xsb(path, categories=('Music', 'FX', 'Voice'), layers=(), strict=True):
     return dict(name=name, version=ver, wavebanks=wavebanks, sounds=sounds, cues=cues)
 
 
-def read_sound(d, base, i, t3d, wavebanks, categories, layers):
+def read_sound(d, base, i, t3d, wavebanks, categories, layers, version=11):
     """One 20-byte sound record (see the module comment)."""
     nwb = len(wavebanks)
     w0, vol, pit, ntr, lay, cat, fl, i3d, pri, rev, rpc = struct.unpack_from('<IhhBBBBHBBI', d, base + 20 * i)
+    if version == 5 and rev == 0xFF:
+        rev = 0
     if fl & ~0x0B:
         raise XsbUnsupported('sound %d: flags 0x%x (EQ or a variation table)' % (i, fl))
     if rpc:
@@ -156,8 +176,9 @@ def read_sound(d, base, i, t3d, wavebanks, categories, layers):
     if s['category'] is None or s['layer'] is None:
         raise XsbUnsupported('sound %d: category %d / layer %d unknown' % (i, cat, lay))
     if fl & 1:
-        ci, co, cv, mn, mx, df, ro, dp = struct.unpack_from('<HHifffff', d, t3d + 40 * i3d)
-        if d[t3d + 40 * i3d + 28:t3d + 40 * i3d + 40].strip(b'\0'):
+        at = t3d + 40 * i3d + (8 if version == 5 else 0)
+        ci, co, cv, mn, mx, df, ro, dp = struct.unpack_from('<HHifffff', d, at)
+        if d[at + 28:t3d + 40 * i3d + 40].strip(b'\0') or version == 5 and d[at - 8:at].strip(b'\0'):
             raise XsbUnsupported('sound %d: 3D record %d has data after the doppler factor' % (i, i3d))
         s['d3'] = dict(mode=0, cone_in=ci, cone_out=co, cone_vol=cv, min=mn, max=mx, distfactor=df, rolloff=ro,
                        doppler=dp)
@@ -203,13 +224,8 @@ def read_xsb_full(path, categories=('Music', 'FX', 'Voice')):
     Weights: -1 when the table's ranges are equal (within rounding), else the range width (out of 10000)."""
     with open(path, 'rb') as f:
         d = f.read()
-    if d[:4] != b'SDBK':
-        raise XsbError('%s: not an SDBK file' % path)
-    if struct.unpack_from('<H', d, 4)[0] != 11:
-        raise XsbUnsupported('%s: version %d (11 is read)' % (path, struct.unpack_from('<H', d, 4)[0]))
-    wbtab, _, t3d, rpcarea = struct.unpack_from('<4I', d, 8)
-    _, _, nsounds, ncues, nrpc, nwb = struct.unpack_from('<6H', d, 0x18)
-    name = d[0x28:0x38].split(b'\0')[0].decode('latin-1')
+    ver, wbtab, t3d, rpcarea, nsounds, ncues, nrpc, nwb, raw_name, cue0, cuesize = header(d, path)
+    name = raw_name.split(b'\0')[0].decode('latin-1')
     wbs = [d[wbtab + 16 * i:wbtab + 16 * i + 16].split(b'\0')[0].decode('latin-1') for i in range(nwb)]
 
     def table(off):
@@ -227,20 +243,21 @@ def read_xsb_full(path, categories=('Music', 'FX', 'Voice')):
 
     cues = []
     for i in range(ncues):
-        fl, si, noff, var = struct.unpack_from('<HHII', d, 0x38 + 20 * i)
+        fl, si, noff, var = struct.unpack_from('<HHII', d, cue0 + cuesize * i)
         if var != 0xFFFFFFFF:
             raise XsbUnsupported('cue %d: a sound variation table' % i)
         cues.append(dict(name=cstr(d, noff), queue=fl & 1, sounds=[] if si == 0xFFFF else [(si, -1)]))
-    base = 0x38 + 20 * ncues
+    base = cue0 + cuesize * ncues
     sounds = []
     for i in range(nsounds):
         w0, vraw, pit, ntr, lay, cat, fl, i3d, pri, rev, _ = struct.unpack_from('<IHhBBBBHBBI', d, base + 20 * i)
         v, _ = volume_from_stored((vraw & 0x1FF) - 512)
         s = dict(priority=pri, volume=v, lfe=0 if vraw >> 9 == 0x7F else -50 * (vraw >> 9), pitch=_p4096(pit),
                  category=categories[cat] if cat < len(categories) else '-', headroomboost=1 if fl & 2 else 0,
-                 i3dl2=-300 if rev else 0, is3d=fl & 1, d3=None, rpcs=[], tracks=[])
+                 i3dl2=-300 if rev and rev != 0xFF else 0, is3d=fl & 1, d3=None, rpcs=[], tracks=[])
         if fl & 1:
-            ci, co, cv, mn, mx, df, ro, dp = struct.unpack_from('<HHifffff', d, t3d + 40 * i3d)
+            ci, co, cv, mn, mx, df, ro, dp = struct.unpack_from('<HHifffff', d, t3d + 40 * i3d +
+                                                                (8 if ver == 5 else 0))
             s['d3'] = dict(mode=0, cone_in=ci, cone_out=co, cone_vol=cv, min=mn, max=mx, distfactor=df, rolloff=ro,
                            doppler=dp)
         if fl & 8:

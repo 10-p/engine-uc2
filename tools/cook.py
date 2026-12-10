@@ -1054,6 +1054,9 @@ def cook_audio(args, src, out, log):
         return
     cmd = [sys.executable, os.path.join(HERE, 'cook-audio.py'), '--src', src, '--out', out.path,
            '--cache', os.path.join(out.work, 'audio'), '--jobs', str(args.jobs)]
+    if args.source == 'umd':
+        # the packages' Sound objects checked against the cues (the report's USOUND lines)
+        cmd += ['--packages', out.path]
     run_step(cmd, out.log('audio'), lambda l: l[:1].islower() or l.startswith('  '))
     out.adopt('Sounds')
     out.adopt('Music')

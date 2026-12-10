@@ -188,6 +188,13 @@ disc by its module archive, `System/XBoxGame.umd`.
   `Build.ini` is copied, its `Default.ini` and `DefUser.ini` become `DefaultXbox.ini` and `DefUserXbox.ini` (the
   game's PC inis come with its binaries). The Karma data (`*.ka`) goes to `KarmaData/`, the boot pictures
   (`splash.tga`, `copyright.tga`) to `Help/`.
+- **Sound and music.** The disc ships no XACT project: `cook-audio.py` reads it from `Sounds/Everything.xsb` (XACT
+  sound bank version 5) and the wave banks it names (version 2). Every cue keeps its name (`PACKAGE.GROUP.NAME`,
+  `_DET`, `_EST`, `_FRT`, `_ITT` for the other languages), so the engine finds a sound's cue by its path name as the
+  Xbox did. The 18 tracks of `MUSIC.xwb` become `Music/<Cue>.ogg` (`LEVEL1` to `LEVEL16`, `MENUMUSIC`, `VICTORY`);
+  `Sounds/MUSIC.uc2wb` names each track's file on its wave's line (`data=`). `Sounds/cook-report.txt` lists every
+  Sound object of the game folder's packages with no cue (`USOUND` lines): those are silent on the Xbox too.
+  `Media/Sound.xsb` and `Media/Wave.xwb` belong to the disc's other programs and are not cooked.
 - **Movies.** The three WMV movies at the disc's root become `Movies/<Name>.ogv`, at their own 30000/1001 frames per
   second.
 - Left out: the Xbox programs (`*.xbe`), `Media/ArialUni.Ttf` and `Media/dlcustom.xpr`, which the game does not read.
