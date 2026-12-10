@@ -115,6 +115,14 @@ def read_xwb(path):
     return dict(path=path, version=ver, flags=flags, name=name, alignment=align, entries=ents, data=d)
 
 
+def bank_frames(e, nbytes):
+    """Frames in nbytes of an entry's data (a loop region's offset or length): whole ADPCM blocks, else samples."""
+    ch = max(1, e['channels'])
+    if e['tag'] == TAG_ADPCM:
+        return nbytes // (ADPCM_BLOCK * ch) * ADPCM_FRAMES
+    return nbytes // (e['bits'] // 8 * ch)
+
+
 def decode_adpcm(data, channels):
     """Xbox ADPCM -> list of interleaved s16 samples, 64 frames per block."""
     blk = ADPCM_BLOCK * channels
