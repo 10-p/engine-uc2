@@ -1210,6 +1210,7 @@ class Replay:
         self.run_end = None     # where the last run of known reads ended
         self.lit = set()        # (package id, export) of the Models with light maps: the levels' own
         self.paths = {}         # ReachSpec export -> the NavigationPoint whose PathList holds it
+        self.upstream = {}      # ReachSpec export -> the NavigationPoint whose UpstreamPaths names it (its End)
         self.path_order = {}    # NavigationPoint export -> its PathList
         self.settled = 0        # ReachSpecs given to another export by settle_paths()
         self.lazy_found = self.lazy_missing = 0  # texture mips read on their own, found and not (lazy_loads)
@@ -1703,6 +1704,8 @@ class Replay:
                         self.path_order[i] = order
                         for j in order:
                             self.paths.setdefault(j, i)
+                    elif t.type == ue2fmt.OBJECT and t.name(pkg) == 'UpstreamPaths':
+                        self.upstream[pkg.profile.read_index(Reader(c.data, t.value_at, t.end)) - 1] = i
             if cls == 'Level':
                 got, model = level_refs(pkg, c.data, e.flags)
                 refs += got
@@ -1994,8 +1997,8 @@ class Replay:
                 c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
 
     def found_later(self):
-        """Exports the loader queued that were not where the queue expected them, looked for in the bytes nothing
-        explained: one whose layout the cook checks (a Model with the Polys it preloads, a class with a walker,
+        """Exports the Xbox loaded that were not where the queue expected them (unplaced), looked for in the bytes
+        nothing explained: one whose layout the cook checks (a Model with the Polys it preloads, a class with a walker,
         tags-only data of STRONG bytes or more whose names fit its class), starting in such bytes and overlapping no
         cut (reads of known packages matched there by chance do not count). Every place found must give the same
         bytes. Shorter tags-only exports are placed by class and size (_same_small). A placed export queues what it
@@ -2010,7 +2013,7 @@ class Replay:
                 k = bisect.bisect_left(starts, q + n)
                 return k == 0 or ends[k - 1] <= q
 
-            want = [(sp, i) for sp, i in self.passed + self.pending if i not in sp.cuts]
+            want = self.unplaced()
             placed = 0
             for sp, i in want:
                 pkg = sp.pkg
@@ -2040,13 +2043,24 @@ class Replay:
             if not placed:
                 break
 
+    def unplaced(self):
+        """The exports the Xbox loaded that no cut placed yet: the ones the loader queued, and every export of the
+        level's package with a load flag (loading a level loads them all), queued or not."""
+        out = [(sp, i) for sp, i in self.passed + self.pending if i not in sp.cuts]
+        if self.packages:
+            sp = self.packages[0]
+            seen = {i for x, i in out if x is sp}
+            out += [(sp, i) for i, e in enumerate(sp.pkg.exports)
+                    if e.runtime() and e.size and i not in sp.cuts and i not in seen]
+        return out
+
     def _same_small(self, free):
         """Queued tags-only exports shorter than STRONG, not found, by class and size: when the bytes nothing
         explained hold exactly as many places with tags of that size whose names fit the class, and every place
         holds the same bytes, those are their data (which place is whose does not matter). free(q, n): whether
         no cut overlaps there. The number placed."""
         groups = {}
-        for sp, i in self.passed + self.pending:
+        for sp, i in self.unplaced():
             e = sp.pkg.exports[i]
             cls = sp.pkg.export_class(i)
             if i not in sp.cuts and cls not in NATIVE and 1 < e.size < self.STRONG:
@@ -2119,6 +2133,7 @@ class Replay:
                 by_start.setdefault(start, []).append((p, i, sp.cuts[i]))
         used = self.used_spans()
         moved = {}
+        left = []
         for start, cut in by_start.items():
             entries = [j for j in self.path_order.get(start, ()) if pkg.export_class(j) == 'ReachSpec']
             if len(entries) > len(cut):
@@ -2130,10 +2145,21 @@ class Replay:
                 size = len(c.data)
                 j = next((j for j in free if pkg.exports[j].size == size), None)
                 if j is None:
+                    left.append(c)
                     continue
                 free.remove(j)
                 if j != i:
                     moved[j] = c
+        # a ReachSpec in no PathList, named by the UpstreamPaths of its End: the data no PathList took that
+        # ends there, when exactly one of its size does
+        for j, end in self.upstream.items():
+            if not 0 <= j < len(pkg.exports) or pkg.export_class(j) != 'ReachSpec' or j in self.paths or \
+                    j in moved or j in sp.cuts and id(sp.cuts[j]) not in {id(c) for c in moved.values()}:
+                continue
+            got = [c for c in left if len(c.data) == pkg.exports[j].size and self.spec_end(pkg, c.data) == end]
+            if len(got) == 1:
+                moved[j] = got[0]
+                left.remove(got[0])
         if moved:
             given = {id(c) for c in moved.values()}
             owned = {i for cut in by_start.values() for _, i, _ in cut if i is not None}
@@ -2155,15 +2181,26 @@ class Replay:
             pass
         return None
 
+    def spec_end(self, pkg, data):
+        """The export index of the NavigationPoint a ReachSpec's data names as its End, or None."""
+        try:
+            for t in ue2fmt.tags(pkg, data, 0):
+                if t.name(pkg) == 'End' and t.type == ue2fmt.OBJECT:
+                    return pkg.profile.read_index(Reader(data, t.value_at, t.end)) - 1
+        except FormatError:
+            pass
+        return None
+
     def used_spans(self):
-        """The stream spans the cuts took: [(start, end)] sorted."""
+        """The stream spans the cuts took: [(start, end)] sorted. A cut of one byte (the None tag alone, which any
+        zero byte gives) says nothing about where it was read and takes no span."""
         spans = []
         by_name = {x.name: x for x in self.packages}
         for p, name, i, _ in self.trace:
             x = by_name.get(name)
             c = x.cuts.get(i) if x is not None else None
-            if c is not None:
-                spans.append((p, p + max(c.taken, 1)))
+            if c is not None and c.taken > 1:
+                spans.append((p, p + c.taken))
         return sorted(spans)
 
     def more_specs(self, sp, start, cut, entries, used):
