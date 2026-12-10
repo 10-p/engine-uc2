@@ -1135,7 +1135,7 @@ class Replay:
             if pieced and (head is None or head > e.size) and self._starts_like(sp, i, p):
                 return self._interrupted(sp, i, p)
             return None
-        if head is None or head > e.size:
+        if head is None or head > e.size or head > 1 and not self.names_fit(sp, i, self.d, p, p + head):
             return None
         if cls in ('StaticMesh', 'Model') and not primitive_ok(self.d, p + head, p + e.size):
             return None
@@ -1728,59 +1728,90 @@ class Replay:
         return sp, i, c
 
     LAZY_ALONE = 64     # bytes from which a mip read on its own is looked for by its length alone
+    LAZY_ANYWHERE = 4096    # bytes from which it is looked for anywhere in a span nothing explained
 
     def lazy_loads(self):
         """The mips a texture's data skipped, read later on their own (TLazyArray::Load when the texture is
-        precached or drawn: the compact count, then the bytes): looked for in the bytes nothing explained, by their
-        length, which the SeekPos gave: right after the texture's mip before, or at the start of such bytes; a mip
+        precached or drawn: the compact count, then the bytes), looked for in the bytes nothing explained by
+        their length, which the SeekPos gave. A texture's first such mip is read on its own: near the start of
+        such bytes (anywhere in them for a large mip; its last bytes may have matched the next read by chance);
+        the textures whose first mips have one length take the places found for it in the order they were
+        loaded, when there are as many places as textures. Its next mips follow it one after the other. A mip
         found is put back into its texture."""
         spans = sorted(self.unexplained)
         used = []
         self.lazy_found = self.lazy_missing = 0
-        for sp in self.packages:
-            pkg = sp.pkg
-            for i, c in sp.cuts.items():
-                if not c.gaps:
+        by_name = {sp.name: sp for sp in self.packages}
+        textures = []
+        for _, name, i, _ in sorted(self.trace, key=lambda t: t[0]):
+            sp = by_name[name]
+            if i in sp.cuts and sp.cuts[i].gaps and (sp, i, sp.cuts[i]) not in textures:
+                textures.append((sp, i, sp.cuts[i]))
+
+        def free(at, n):
+            return not any(u < at + n and at < v for u, v in used)
+
+        def places(gap):
+            out = []
+            for clen in range(1, 6):
+                count = gap - clen
+                if count < 0 or len(pack_index(count)) != clen:
                     continue
-                head = ue2fmt.tags_end(pkg, c.data, pkg.exports[i].flags)
-                mips = texture_mips(c.data, head)
-                changed = False
-                after = None        # a texture's mips are read one after the other
-                for k, gap in c.gaps:
-                    got = None
-                    if after is not None:
-                        for clen in range(1, 6):
-                            count = gap - clen
-                            if count >= 0 and self.d[after:after + clen] == pack_index(count) and \
-                                    not any(u <= after < v for u, v in used):
-                                got = (after, clen, count)
-                                break
-                    for clen in range(1, 6) if got is None and gap >= self.LAZY_ALONE else ():
-                        count = gap - clen
-                        if count < 0 or len(pack_index(count)) != clen:
-                            continue
-                        key = pack_index(count)
-                        for a, z in spans:
-                            # a load on its own starts where the read before it ended
-                            if z - a >= gap and self.d[a:a + clen] == key and \
-                                    not any(u <= a < v or a <= u < a + gap for u, v in used):
-                                got = (a, clen, count)
-                                break
-                        if got:
-                            break
-                    if got is None:
-                        self.lazy_missing += 1
+                key = pack_index(count)
+                for a, z in spans:
+                    if z + 3 - a < gap:
                         continue
-                    at, clen, count = got
-                    after = at + gap
-                    used.append((at, at + gap))
-                    mips[k] = (self.d[at + clen:at + clen + count], mips[k][1])
-                    c.skipped -= gap
-                    self.lazy_found += 1
-                    changed = True
-                if changed:
-                    c.data, c.lazy = texture_data(c.data, head, mips)
-                    c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
+                    last = z + 3 - gap if gap >= self.LAZY_ANYWHERE else min(z + 3 - gap, a + self.NEAR)
+                    at = self.d.find(key, a, last + 1)
+                    while at >= 0:
+                        if free(at, gap):
+                            out.append((at, clen, count))
+                            if gap < self.LAZY_ANYWHERE:
+                                break
+                        at = self.d.find(key, at + 1, last + 1)
+            return sorted(out)
+
+        first = {}
+        for t in textures:
+            gap = t[2].gaps[0][1]
+            if gap >= self.LAZY_ALONE:
+                first.setdefault(gap, []).append(t)
+        start = {}
+        for gap, ts in sorted(first.items(), key=lambda kv: -kv[0]):
+            got = places(gap)
+            if len(got) != len(ts):
+                continue
+            for t, place in zip(ts, got):
+                start[(id(t[0]), t[1])] = place
+                used.append((place[0], place[0] + gap))
+        for sp, i, c in textures:
+            pkg = sp.pkg
+            head = ue2fmt.tags_end(pkg, c.data, pkg.exports[i].flags)
+            mips = texture_mips(c.data, head)
+            changed = False
+            after = None
+            for n, (k, gap) in enumerate(c.gaps):
+                got = start.get((id(sp), i)) if n == 0 else None
+                if got is None and after is not None:
+                    for clen in range(1, 6):
+                        count = gap - clen
+                        if count >= 0 and self.d[after:after + clen] == pack_index(count) and free(after, gap):
+                            got = (after, clen, count)
+                            used.append((after, after + gap))
+                            break
+                if got is None:
+                    self.lazy_missing += 1
+                    after = None
+                    continue
+                at, clen, count = got
+                after = at + gap
+                mips[k] = (self.d[at + clen:at + clen + count], mips[k][1])
+                c.skipped -= gap
+                self.lazy_found += 1
+                changed = True
+            if changed:
+                c.data, c.lazy = texture_data(c.data, head, mips)
+                c.gaps = [(k, gap) for k, gap in c.gaps if not mips[k][0]]
 
     def settle_paths(self):
         """Every ReachSpec cut, given to the PathList its Start names: each NavigationPoint's ReachSpecs, in the
