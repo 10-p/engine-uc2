@@ -313,11 +313,13 @@ def main():
             continue
         rel = name.replace('\\', '/')
         dst = os.path.join(a.out, *rel.split('/'))
+        # a map with an export the Xbox loaded and the cut did not place is not shipped; each package is in one
+        # of the two places
+        other = os.path.join(a.out, HELD, *rel.split('/'))
         if name in held:
-            # a map with an export the Xbox loaded and the cut did not place is not shipped
-            if os.path.isfile(dst):
-                os.remove(dst)
-            dst = os.path.join(a.out, HELD, *rel.split('/'))
+            dst, other = other, dst
+        if os.path.isfile(other):
+            os.remove(other)
         pkg = build(name, m['tables'], m['cuts'])
         loadable = [i for i, e in enumerate(m['tables'][6]) if e[4] & uc2xpkg.RF_LoadRuntime and e[5]]
         os.makedirs(os.path.dirname(dst), exist_ok=True)
