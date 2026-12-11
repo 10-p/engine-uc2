@@ -27,7 +27,7 @@ Inputs (recognised by themselves; --source xbox|epic when one is not)
                  and DefUserXbox.ini), the Karma data (*.ka), the boot pictures (*.tga), the XACT banks
                  (Sounds/*.xsb, *.xwb) and the movies (*.wmv) at the disc's root.
   add-ons        further --in folders, after the first: downloadable content packs (a folder holding them is
-                 searched). Their streams are rebuilt with the disc's, their packages go to the folders their kind
+                 searched); without them, an archive disc folder's own DLC/ folder, when it has one. Their streams are rebuilt with the disc's, their packages go to the folders their kind
                  names, their localisation into System/ (a file the disc has too is merged, key by key); copies of
                  one pack (one per region) count once.
 
@@ -943,7 +943,9 @@ def copy_archive_disc(args, src, out, log):
                 todo.append((p, '%s/%s' % (PACKAGE_FOLDERS[ext], os.path.basename(p)), False))
     # the packages only the linear-load streams hold, rebuilt with the archive's members as the known bytes
     loose = [p for _, files in packs for p in files if os.path.splitext(p)[1].lower() in PACKAGE_FOLDERS]
-    cmd = [sys.executable, os.path.join(HERE, 'cook-lin-packages.py'), '--in', src] + \
+    # The disc's streams are its System/*.lin; the add-ons' come from their packs (a disc's own DLC/ is not walked
+    # twice, and a region's copy of a pack counts once).
+    cmd = [sys.executable, os.path.join(HERE, 'cook-lin-packages.py'), '--in', sysdir or src] + \
         [a for d, _ in packs for a in ('--in', d)] + ['--known', expanded] + \
         [a for p in loose for a in ('--known-file', p)] + ['--out', out.path, '--jobs', str(args.jobs)] + \
         [a for d in args.replay for a in ('--replay', os.path.abspath(d))]
@@ -1346,6 +1348,11 @@ def main():
             if args.addons and (args.source or kind) != 'umd':
                 raise CookError('add-ons (a second --in) go with an archive disc only')
             args.source = args.source or kind
+            # An archive disc folder that carries its downloadable content in DLC/ needs no second --in.
+            if args.source == 'umd' and not args.addons and img is None and os.path.isdir(args.input):
+                dlc = find_ci(args.input, 'DLC')
+                if dlc and os.path.isdir(dlc):
+                    args.addons = [dlc]
             if not args.source:
                 raise CookError('%s is neither an Xbox disc nor Epic\'s tree (--source says which)' % args.input)
 

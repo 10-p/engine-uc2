@@ -166,8 +166,10 @@ python3 cook.py --in "Unreal Championship" --in "Unreal Championship DLC" --out 
 ```
 
 The second `--in` is a folder holding the content packs (each a folder with a map's `.lin`, its `TB.utx` and its
-localisation); a folder with copies of one pack for several regions gives each pack once. The cook recognises the
-disc by its module archive, `System/XBoxGame.umd`.
+localisation); a folder with copies of one pack for several regions gives each pack once. A disc folder that holds
+its downloadable content in a `DLC/` folder of its own (`python3 cook.py --in "Unreal Championship" --out UC1`)
+needs no second `--in`: that folder is read as the add-ons. The cook recognises the disc by its module archive,
+`System/XBoxGame.umd`.
 
 - **Packages.** The archive's members (the script packages, textures, sounds, animations and three static mesh
   packages) are copied as they are, into the folders their archive paths name (`System\Core.u` to `System/Core.u`).
