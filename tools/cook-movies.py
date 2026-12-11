@@ -440,8 +440,11 @@ def report(results, outdir, args):
     tin = sum(r['source_bytes'] for r in results)
     tout = sum(o['bytes'] for r in results for o in r['outputs'])
     nout = sum(len(r['outputs']) for r in results)
-    L.append('cook-movies.py: %d movies in (%.1f MB) -> %d files out (%.1f MB, %.1f%% of the source bytes)'
-             % (len(results), tin / 1e6, nout, tout / 1e6, 100.0 * tout / tin if tin else 0))
+    # An input of Xbox movies alone (UC2) keeps the report's XMV wording.
+    xmv = all(r['source'].lower().endswith('.xmv') for r in results)
+    L.append('cook-movies.py: %d %s in (%.1f MB) -> %d files out (%.1f MB, %.1f%% of the %s bytes)'
+             % (len(results), 'XMV' if xmv else 'movies', tin / 1e6, nout, tout / 1e6,
+                100.0 * tout / tin if tin else 0, 'XMV' if xmv else 'source'))
     for kind in ('movie', 'texture'):
         rs = [r for r in results if r['kind'] == kind]
         if rs:
@@ -454,8 +457,9 @@ def report(results, outdir, args):
     ps = [float(r['quality']['psnr_y']) for r in results if r['quality'].get('psnr_y') not in (None, 'inf')]
     ss = [float(r['quality']['ssim_all']) for r in results if r['quality'].get('ssim_all')]
     if ps:
-        L.append('quality vs the decoded source: PSNR-Y min %.2f median %.2f max %.2f dB; SSIM(all) min %.4f median %.4f'
-                 % (min(ps), sorted(ps)[len(ps) // 2], max(ps), min(ss), sorted(ss)[len(ss) // 2]))
+        L.append('quality vs %s: PSNR-Y min %.2f median %.2f max %.2f dB; SSIM(all) min %.4f median %.4f'
+                 % ('decoded XMV' if xmv else 'the decoded source', min(ps), sorted(ps)[len(ps) // 2], max(ps),
+                    min(ss), sorted(ss)[len(ss) // 2]))
     L.append('')
     L.append('%-28s %-8s %3s %6s %6s %6s %5s %-14s %9s %9s %8s %7s %7s %s' % (
         'name', 'size', 'fps', 'pkts', 'slots', 'out', 'held', 'audio', 'samp_in', 'samp_out', 'A-V s',
