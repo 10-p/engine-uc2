@@ -213,7 +213,9 @@ disc by its module archive, `System/XBoxGame.umd`.
   texture of the map whose mips the cut or the replays took from several runs of the stream takes the one run of
   their lengths no other texture holds. The report has a `sections pass` line per map whose sections use its own
   textures and a line per other texture that changes; `uc1precache.py check` and `fix` do the same for a map
-  already cooked. Three static
+  already cooked, and `dev/uc1-lazycheck.py` lists, per map, the textures whose mips have the same lengths and
+  flags a placement a test proves wrong (mips not one run, a mip not the one above scaled down, another run by
+  the Xbox's order, sky box seams). Three static
   mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the four `*-Test` maps
   are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are
