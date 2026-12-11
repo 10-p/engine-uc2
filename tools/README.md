@@ -206,7 +206,14 @@ disc by its module archive, `System/XBoxGame.umd`.
   update reads (layers 1 on before it, layer 0 after it). A texture of the map the cut gave one of those arrays
   takes the array the terrain texture had. The report has a `terrain` line per terrain (which pass placed it,
   how many textures it confirmed and placed) and a line per other texture that changes; `uc1terrain.py check`
-  and `fix` do the same for a map of a game folder already cooked. Three static
+  and `fix` do the same for a map of a game folder already cooked. Then `uc1precache.py` places the textures the
+  level's precache read: it reads each actor's materials, then the material of each section of the level's
+  Model in index order, and a texture's mips one after the other, so the stream ends with the sections' textures
+  in that order, which tells apart textures of the map whose mips have the same lengths (a sky box's faces); a
+  texture of the map whose mips the cut or the replays took from several runs of the stream takes the one run of
+  their lengths no other texture holds. The report has a `sections pass` line per map whose sections use its own
+  textures and a line per other texture that changes; `uc1precache.py check` and `fix` do the same for a map
+  already cooked. Three static
   mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the four `*-Test` maps
   are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are

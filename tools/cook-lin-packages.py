@@ -23,7 +23,9 @@ Output (--out <game folder>):
 
 Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
 cookprogress.py). The terrains' textures are placed last, from the order of the Xbox passes that read them
-(tools/uc1terrain.py), over what the cut and the replays gave them. A package several streams hold (a static mesh package several maps use) is merged: the tables must
+(tools/uc1terrain.py), over what the cut and the replays gave them, then the textures of the level's sections by the
+order of the sections and each texture not given one run of the stream (tools/uc1precache.py). A package several
+streams hold (a static mesh package several maps use) is merged: the tables must
 be the same in every stream, and an export two streams hold must be the same bytes. Exports no stream holds (the
 editor's, and those no map loaded) are written without data and flagged for no load context, so the engine never
 creates them; arrays the loader skipped (a static mesh's RawTriangles, a texture's mips below its LOD) are written
@@ -46,6 +48,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cookprogress  # noqa: E402
 import ue2fmt        # noqa: E402
 import ue2lin        # noqa: E402
+import uc1precache   # noqa: E402
 import uc1terrain    # noqa: E402
 import uc2xpkg       # noqa: E402
 import xlin          # noqa: E402
@@ -423,6 +426,24 @@ def place_terrain(path, name, merged, packages, types):
     return ['%s: %s' % (os.path.basename(path), line) for line in lines]
 
 
+def place_precache(path, name, merged, packages):
+    """A map's textures where its level's precache put them in its stream (uc1precache.py): the sections' textures by
+    the order of the sections, and each texture the cut or the replays gave arrays of several runs, its one free
+    run. Report lines."""
+    m = merged[name]
+    pkg = build(name, m['tables'], m['cuts'])
+    gaps = {i: c[3] for i, c in m['cuts'].items() if c[3]}
+    stream = xlin.Stream(path)
+    got, lines = uc1precache.place(pkg, stream.data, stream.end, packages, gaps)
+    for i, mips in got.items():
+        data, _, _, old = m['cuts'][i]
+        head = ue2fmt.tags_end(pkg, data, m['tables'][6][i][4])
+        data, lazy = ue2lin.texture_data(data, head, mips)
+        left = [(k, gap) for k, gap in old if not mips[k][0]]
+        m['cuts'][i] = (data, lazy, sum(gap for _, gap in left), left)
+    return ['%s: %s' % (os.path.basename(path), line) for line in lines]
+
+
 def texture_pixels(name, m, i):
     """Whether texture i of a merged package has data in at least one of its mips."""
     data = m['cuts'][i][0]
@@ -564,6 +585,10 @@ def main():
                     os.path.basename(path)))
                 continue
             report.extend(place_terrain(path, out['map'], merged, packages, types))
+    # then the level's precache: the sections' textures by their order, and the textures not given one run
+    for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
+        if results[path]['map'] in merged:
+            report.extend(place_precache(path, results[path]['map'], merged, packages))
     held = holes(results, merged)
     written = 0
     for name in sorted(merged):

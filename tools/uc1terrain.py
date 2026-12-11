@@ -11,8 +11,8 @@ order its code fixes:
   precache  ATerrainInfo's material precache (TU 0x001af100), when the level is precached: for each of the 32
             layers its AlphaMap, then its Texture; for each decoration layer its ScaleMap, DensityMap, ColorMap and
             StaticMesh (the static mesh's materials); then the TerrainMap and the VertexLightMap. A texture reads
-            its Detail first, then each of its mips (an empty mip is read as its count alone); a texture already
-            loaded is not read again.
+            its Detail first, then each of its mips (an empty mip is read as its count alone), then its
+            animation's next frames, and a Cubemap its faces; a texture already loaded is not read again.
   update    ATerrainInfo::Update (TU 0x001b8180), on the terrain's first render: PrecomputeLayerWeights
             (TU 0x001ae230) reads mip 0 of the AlphaMap of layers 1 on (up to the first layer without a Texture or
             an AlphaMap), UpdateVertices (TU 0x001b0510) the TerrainMap's, then at its end each of those layers'
@@ -220,10 +220,62 @@ class Passes:
         return out
 
     def texture_units(self, owner, i, depth=0):
-        """The units a texture's precache reads: its Detail's, then its own."""
+        """The units a texture's precache reads (TU 0x001bc100): its frame's, then each next frame's of its
+        animation (AnimNext) up to one already read in this precache (the frame it started from); a Cubemap's
+        (TU 0x001bd200) then reads each of its faces'."""
         key = (id(owner), i)
         if key in self.units:
             return self.units[key]
+        out = self.frame_units(owner, i, depth)
+        seen = {key}
+        cur = (owner, i)
+        while out is not None:
+            nxt = self.anim_next(*cur)
+            if nxt is None or (id(nxt[0]), nxt[1]) in seen:
+                break
+            seen.add((id(nxt[0]), nxt[1]))
+            more = self.frame_units(nxt[0], nxt[1], depth)
+            out = None if more is None else out + more
+            cur = nxt
+        if out is not None and owner.export_class(i) == 'Cubemap' and depth < 4:
+            for face in self.faces(owner, i):
+                more = self.texture_units(face[0], face[1], depth + 1)
+                if more is None:
+                    out = None
+                    break
+                out = out + more
+        self.units[key] = out
+        return out
+
+    def faces(self, owner, i):
+        """(package, export) of each face of a Cubemap, in index order."""
+        e = owner.exports[i]
+        out = []
+        try:
+            for t in sorted(tag_values(owner, e.data, e.flags).get('faces', ()), key=lambda t: t.index):
+                got = resolve(owner, owner.profile.read_index(Reader(e.data, t.value_at, t.end)), self.packages)
+                if got and is_texture(*got):
+                    out.append(got)
+        except FormatError:
+            pass
+        return out
+
+    def anim_next(self, owner, i):
+        """(package, export) of a texture's AnimNext, or None."""
+        e = owner.exports[i]
+        try:
+            tv = tag_values(owner, e.data, e.flags)
+            if 'animnext' not in tv:
+                return None
+            t = tv['animnext'][0]
+            got = resolve(owner, owner.profile.read_index(Reader(e.data, t.value_at, t.end)), self.packages)
+        except FormatError:
+            return None
+        return got if got and is_texture(*got) else None
+
+    def frame_units(self, owner, i, depth):
+        """The units one texture reads: its Detail's, then its own (its mips)."""
+        key = (id(owner), i)
         out = []
         if owner is self.pkg:
             out.append(Unit(key, self.map_lengths(i), i, owner.export_path(i)))
@@ -244,7 +296,6 @@ class Passes:
             else:
                 out.append(Unit(key, [pixels for pixels, _ in mips], None, owner.export_path(i)))
                 self.known.update(pixels for pixels, _ in mips if len(pixels) >= 64)
-        self.units[key] = out
         return out
 
     def material_units(self, ref, owner=None, depth=0):
