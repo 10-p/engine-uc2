@@ -197,7 +197,16 @@ disc by its module archive, `System/XBoxGame.umd`.
   stream (`--replay <dir>`: the packages the engine wrote while it loaded the stream, each byte at its file offset,
   and `reads.txt`, one line per read: phase, stream position, archive path, file offset, length) fills in what the
   cut did not place: an object the replay read whole, or a texture's mips it read, is taken from it, and the report
-  counts per package how many objects it confirmed, corrected and added (`replay` lines). Three static
+  counts per package how many objects it confirmed, corrected and added (`replay` lines). A terrain's textures
+  (its heightmap, alpha maps and decoration maps) are placed last, by `uc1terrain.py`, over what the cut and the
+  replays gave them: many of them are arrays of one length, read back to back, so their order decides. The
+  heightmap is the one the TerrainInfo's saved vertices give, and the stream holds it by those bytes; where it
+  is read, it ends the terrain's precache pass (each layer's alpha map, then its material; each decoration
+  layer's maps and static mesh; then the heightmap), and it sits between the alpha maps the terrain's first
+  update reads (layers 1 on before it, layer 0 after it). A texture of the map the cut gave one of those arrays
+  takes the array the terrain texture had. The report has a `terrain` line per terrain (which pass placed it,
+  how many textures it confirmed and placed) and a line per other texture that changes; `uc1terrain.py check`
+  and `fix` do the same for a map of a game folder already cooked. Three static
   mesh packages of the archive's directory (`EndGame-New`, `EndStatic`, `wm_meshes`) and the four `*-Test` maps
   are in no stream and are not written.
 - **Localisation, settings, Karma, pictures.** `System/`'s `.int`, `.det`, `.est`, `.frt` and `.itt` files are

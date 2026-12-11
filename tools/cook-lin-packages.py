@@ -22,7 +22,8 @@ Output (--out <game folder>):
                                              this folder.
 
 Each stream is cut by tools/ue2lin.py (one worker per stream, --jobs at a time; each start and end is a progress line,
-cookprogress.py). A package several streams hold (a static mesh package several maps use) is merged: the tables must
+cookprogress.py). The terrains' textures are placed last, from the order of the Xbox passes that read them
+(tools/uc1terrain.py), over what the cut and the replays gave them. A package several streams hold (a static mesh package several maps use) is merged: the tables must
 be the same in every stream, and an export two streams hold must be the same bytes. Exports no stream holds (the
 editor's, and those no map loaded) are written without data and flagged for no load context, so the engine never
 creates them; arrays the loader skipped (a static mesh's RawTriangles, a texture's mips below its LOD) are written
@@ -45,7 +46,9 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cookprogress  # noqa: E402
 import ue2fmt        # noqa: E402
 import ue2lin        # noqa: E402
+import uc1terrain    # noqa: E402
 import uc2xpkg       # noqa: E402
+import xlin          # noqa: E402
 
 _state = {}
 HELD = 'Held'           # the folder of the maps not shipped, below --out
@@ -404,6 +407,22 @@ def apply_replay(d, merged):
     return lines
 
 
+def place_terrain(path, name, merged, packages, types):
+    """A map's terrain textures where the passes of the Xbox that read them put them in its stream (uc1terrain.py),
+    over what the cut and the replays gave them, and the textures the cut gave their arrays. Report lines."""
+    m = merged[name]
+    pkg = build(name, m['tables'], m['cuts'])
+    gaps = {i: c[3] for i, c in m['cuts'].items() if c[3]}
+    got, lines = uc1terrain.place(pkg, xlin.Stream(path).data, packages, types, gaps)
+    for i, mips in got.items():
+        data, _, _, old = m['cuts'][i]
+        head = ue2fmt.tags_end(pkg, data, m['tables'][6][i][4])
+        data, lazy = ue2lin.texture_data(data, head, mips)
+        left = [(k, gap) for k, gap in old if not mips[k][0]]
+        m['cuts'][i] = (data, lazy, sum(gap for _, gap in left), left)
+    return ['%s: %s' % (os.path.basename(path), line) for line in lines]
+
+
 def texture_pixels(name, m, i):
     """Whether texture i of a merged package has data in at least one of its mips."""
     data = m['cuts'][i][0]
@@ -530,6 +549,21 @@ def main():
             m['cuts'][i] = settle(name, m, i, versions)
     for d in a.replay:
         report.extend(apply_replay(d, merged))
+    # the terrains' textures last: the cut and the replays place arrays of equal lengths by guesswork
+    packages = uc1terrain.FolderPackages(a.known, a.known_file, {
+        os.path.splitext(name.replace('\\', '/').rsplit('/', 1)[-1])[0].lower():
+            (lambda name=name: build(name, merged[name]['tables'], merged[name]['cuts']))
+        for name in merged if not name.startswith('?')})
+    types = None
+    for path in sorted(results, key=lambda p: os.path.basename(p).lower()):
+        out = results[path]
+        if out['terrain'] and out['map'] in merged:
+            types = types or uc1terrain.engine_types(packages)
+            if types is None:
+                report.append('%s: terrain textures left as cut (no Core.u and Engine.u known)' % (
+                    os.path.basename(path)))
+                continue
+            report.extend(place_terrain(path, out['map'], merged, packages, types))
     held = holes(results, merged)
     written = 0
     for name in sorted(merged):
