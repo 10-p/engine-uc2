@@ -2270,6 +2270,25 @@ void FOpenGLRenderInterface::CommitTexCoords( INT Pass )
 	unguard;
 }
 
+static inline QWORD DrawNameMix( QWORD H, QWORD V )
+{
+	H ^= V + 0x9E3779B97F4A7C15ULL + (H << 6) + (H >> 2);
+	H *= 0xFF51AFD7ED558CCDULL;
+	return H ^ (H >> 33);
+}
+
+// A draw's name (UUC2GLRenderDevice::DrawName): its material, the vertex and index data it draws when they are a
+// mesh's own (the dynamic buffers have no engine resource), and the first index it draws there.
+static QWORD DrawName( FOpenGLRenderInterface::FOpenGLSavedState* State, INT FirstIndex )
+{
+	QWORD Name = DrawNameMix( 0x4E414D45ULL, (QWORD)(PTRINT)State->LastMaterial );
+	if( State->NumStreams && State->Streams[0] && State->Streams[0]->RenderResource )
+		Name = DrawNameMix( Name, (QWORD)(PTRINT)State->Streams[0]->RenderResource );
+	if( State->IndexBuffer && State->IndexBuffer->RenderResource )
+		Name = DrawNameMix( DrawNameMix( Name, (QWORD)(PTRINT)State->IndexBuffer->RenderResource ), (QWORD)FirstIndex );
+	return Name;
+}
+
 //
 //	FOpenGLRenderInterface::DrawPrimitive
 //
@@ -2308,6 +2327,8 @@ void FOpenGLRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType,INT Firs
 	if( MatricesDirty )
 		CommitMatrices();
 
+	QWORD Name = RenDev->DrawName ? DrawName( CurrentState, FirstIndex ) : 0;
+
 	for( INT Pass=0; Pass<CurrentState->NumMaterialPasses; Pass++ )
 	{
 		// A stage that samples the default render target gets an up-to-date copy of it.
@@ -2344,6 +2365,10 @@ void FOpenGLRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType,INT Firs
 		UBOOL Trace = UC2GL_PixelTraceActive( RenDev );
 		if( Trace )
 			UC2GL_PixelTraceRead( this, TraceBefore );
+
+		// Each pass the library's fixed-function pipeline draws is a draw of its own.
+		if( RenDev->DrawName && !Programmed && !FFProgrammed )
+			RenDev->DrawName( DrawNameMix( Name, (QWORD)Pass + 1 ) );
 
 		if( RenDev->IsGLES && CurrentState->CurrentMaterialState->FillMode == FM_Wireframe && Type >= GL_TRIANGLES && DrawWireframe( Type, FirstIndex, Count ) )
 			;

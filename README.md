@@ -23,7 +23,10 @@ tracked. The repository holds no UnrealScript either, only our changes to the sc
 - **OpenGL renderer** (`UC2GLDrv`): Epic's D3DDrv carried onto OpenGL 2 with framebuffer objects, the Xbox pixel
   shaders translated to GLSL, gamma in a present pass, multisampling.
 - **GL4ES renderer** (`UC2GL4ESDrv`): the same driver on OpenGL ES 3 / WebGL 2 (natively ES 2 as the fallback)
-  through gl4es; the web renderer, and the `-GL4ES` device on Linux.
+  through gl4es; the web renderer, and the `-GL4ES` device on Linux. gl4es builds a new fixed-function program in the
+  background; meanwhile a draw into the main framebuffer that needs it is made with the last ready program of its
+  name, which the driver gives each fixed-function pass (`gl4es_drawName`: the material, the mesh's own vertex and
+  index data, the first index and the pass), else of the identity gl4es infers, and is skipped with neither.
 - **Null renderer**: Epic's `NullRenderDevice`, chosen by the ini, by `-NULLRENDERER`, or when the ini names a device
   the build lacks.
 - **WebRTC net driver** (`WebRTCDrv`, web only): engine packets over the frontend's data channels; the System Link
