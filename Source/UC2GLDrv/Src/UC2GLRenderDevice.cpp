@@ -87,6 +87,8 @@ D3DTEXTUREOP DUMMY_MODULATE2X = D3DTOP_MODULATE2X;
 #include "UC2GLRawFuncs.h"
 #undef GL_RAW
 
+void (*UUC2GLRenderDevice::DrawName)( unsigned long long Name ) = NULL;
+
 // Test key ShotTimes=<seconds>[,<seconds>...]: run the engine's SHOT exec at those times after the
 // first frame (verification; the files are System/ShotNNNNN.bmp). The test keys are read in Init.
 static TArray<FLOAT>	GShotTimes;

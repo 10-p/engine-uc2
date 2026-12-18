@@ -302,16 +302,12 @@ UBOOL UUC2GL4ESRenderDevice::BindingInit()
 	// bound textures with the texture unit read back from the driver's program, out of range, a crash on the first
 	// draw of a match. Off, every target runs gl4es the same way.
 	setenv( "LIBGL_FBOUNBIND",		"0", 1 );
-	// [UC2GL4ESDrv.UC2GL4ESRenderDevice] AsyncShaders (False when absent): gl4es builds a new fixed-function program in
-	// the background and skips the draws that need it until it is built, where the context can tell a link is done
-	// without waiting (its USAGE.md). Of the framebuffer objects, only the main one skips draws (BindingMainFramebuffer); a
-	// draw into another waits for its program.
-	{
-		UBOOL AsyncShaders = 0;
-		GConfig->GetBool( TEXT("UC2GL4ESDrv.UC2GL4ESRenderDevice"), TEXT("AsyncShaders"), AsyncShaders );
-		setenv( "LIBGL_ASYNCPROGRAMS", AsyncShaders ? "1" : "0", 1 );
-		debugf( NAME_Init, TEXT("UC2GL4ESDrv: async shader compilation %s"), AsyncShaders ? TEXT("on") : TEXT("off") );
-	}
+	// gl4es builds a new fixed-function program in the background instead of the frame waiting for it, where the context
+	// can tell a link is done without waiting (its USAGE.md). Meanwhile a draw into the main framebuffer
+	// (BindingMainFramebuffer) is made with the last ready program of its name (DrawName), or of the identity gl4es
+	// infers, else skipped; a draw into another framebuffer object waits for its program.
+	setenv( "LIBGL_ASYNCPROGRAMS", "1", 1 );
+	debugf( NAME_Init, TEXT("UC2GL4ESDrv: async shader compilation on") );
 	// (gl4es' own LIBGL_DBGSHADERCONV=15 / LIBGL_LOGSHADERERROR=1 in the environment debug its shader conversion.)
 #if defined(__ANDROID__)
 	// The Android emulator's OpenGL ES translator advertises GL_EXT_texture_format_BGRA8888 and then uploads BGRA
@@ -330,6 +326,7 @@ UBOOL UUC2GL4ESRenderDevice::BindingInit()
 
 	set_getprocaddress( UC2GL4ES_RawGetProcAddress );
 	initialize_gl4es();
+	DrawName = (void (*)( unsigned long long ))gl4es_GetProcAddress( "gl4es_drawName" );
 	Initialized = 1;
 	debugf( NAME_Init, TEXT("UC2GL4ESDrv: gl4es initialised (GLES%i back end, real buffer objects, no batching, highp everywhere)"), GLESMajor >= 3 ? 3 : 2 );
 	// The engine's DXT textures go through gl4es (glCompressedTexImage2D): what the hardware gets.
@@ -352,8 +349,8 @@ void* UUC2GL4ESRenderDevice::BindingGetRawProcAddress( const char* Name )
 	return UC2GL4ES_RawGetProcAddress( Name );
 }
 
-// The scene is drawn into the main framebuffer again whole every frame: with async shader compilation a draw there
-// whose program is not built yet is skipped for that frame instead of waiting for the build.
+// The scene is drawn into the main framebuffer again whole every frame: a draw there whose program is not built yet is
+// made with a stand-in program, or skipped, for that frame instead of waiting for the build.
 void UUC2GL4ESRenderDevice::BindingMainFramebuffer( GLuint Framebuffer )
 {
 	gl4es_framebufferRedrawn( Framebuffer, 1 );

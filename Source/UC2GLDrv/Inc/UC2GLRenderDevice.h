@@ -347,6 +347,9 @@ public:
 	virtual UBOOL BindingShowsPresentPass() { return 1; }
 	// The main framebuffer, (re)created: the scene is drawn into it again whole every frame.
 	virtual void BindingMainFramebuffer( GLuint Framebuffer ) {}
+	// Names the next draw for the binding's library (GL4ES: gl4es_drawName; NULL on desktop GL): while a new
+	// fixed-function program of the draw's state builds, the draw is made with the last ready program of its name.
+	static void (*DrawName)( unsigned long long Name );
 	// The hardware's extension string (GLES: not gl4es' emulated one), space separated.
 	UBOOL FindRawExt( const char* Name );
 	// The first lines of every GLSL source this driver compiles.
