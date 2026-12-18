@@ -183,7 +183,7 @@ class Types:
 
     def __init__(self):
         self.supers = {}        # class name (lower case) -> super class name (lower case)
-        self.arrays = {}        # (owner name, property name) lower case -> (inner kind, struct name or None)
+        self.arrays = {}        # (class or struct name, property name) lower case -> (inner kind, struct name or None)
         self.props = {}         # class name (lower case) -> its own properties' names (lower case)
         # binary struct values: 'outer.struct' (lower case) -> (super struct or None, [field]) and
         # (class, property) lower case -> field; a field is (kind, ArrayDim, flags, struct, inner field, count)
