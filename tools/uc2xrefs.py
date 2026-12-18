@@ -43,39 +43,30 @@ class Walker:
     def tags(self, pos, owner, end=None):
         """The tag stream at pos of an object of class (or a struct value of struct) owner: its end."""
         r = Reader(self.d, pos, end)
+        prof = self.pkg.profile
         while True:
-            ver = r.u8()
-            at = r.p
-            key = r.i32()
-            if ver == 0:
-                self.name(at)
-                if key == self.none:
-                    return r.p
-                pname = self.pkg.name(key)
+            t = prof.tag(r, self.pkg, self.none)
+            if not t.byref:
+                self.name(t.key_at)
+            if t.last:
+                return r.p
+            if not t.byref:
+                pname = self.pkg.name(t.key)
                 prop = self.types.find(owner, pname) if owner else None
             else:
-                if key == 0:
-                    return r.p
-                self.ref(at)
-                path = self.pkg.ref_path(key)
+                self.ref(t.key_at)
+                path = self.pkg.ref_path(t.key)
                 pname = path.rsplit('.', 1)[-1]
                 prop = self.types.prop(path)
-            info = r.u8()
-            typ = info & 0x0F
+            typ = t.type
             item = None
-            if ver == 0 and typ == 10:
-                self.name(r.p)
-                item = self.pkg.name(r.i32())
-            sz = {0x00: 1, 0x10: 2, 0x20: 4, 0x30: 12, 0x40: 16}.get(info & 0x70)
-            if sz is None:
-                sz = {0x50: r.u8, 0x60: r.u16, 0x70: r.i32}[info & 0x70]()
-            if info & 0x80 and typ != 3:
-                b = r.u8()
-                if b & 0x80:
-                    r.take(1 if b & 0xC0 == 0x80 else 3)
+            if t.struct_at is not None:
+                self.name(t.struct_at)
+                item = self.pkg.name(t.struct)
             if typ == 3:
                 continue
             v = r.p
+            sz = t.size
             r.take(sz)
             if typ in (5, 8):
                 self.ref(v)
