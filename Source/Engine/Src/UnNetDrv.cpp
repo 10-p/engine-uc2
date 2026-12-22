@@ -457,7 +457,8 @@ UChildConnection* UNetDriver::CreateChild(UNetConnection* Parent)
 	guard(UNetDriver::CreateChild);
 
 	debugf( NAME_DevSplitScreen, TEXT("Creating child connection with %s parent"), Parent->GetName() );
-	UChildConnection* child = new UChildConnection();
+	// (without parentheses: they would clear the class and the name that operator new has set)
+	UChildConnection* child = new UChildConnection;
 	child->Driver = this;
 	child->URL = FURL();
 	child->State = Parent->State;

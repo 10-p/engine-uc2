@@ -514,7 +514,8 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 	
 	// load the game class
 	UClass* GameClass = (UClass*)StaticLoadObject(UClass::StaticClass(), NULL, URL.GetOption(TEXT("GAME="), TEXT("Engine.GameInfo")), NULL, LOAD_NoWarn, NULL);
-	checkSlow(GameClass && GameClass->IsChildOf(AGameInfo::StaticClass()));
+	if (!GameClass || !GameClass->IsChildOf(AGameInfo::StaticClass()))
+		GameClass = AGameInfo::StaticClass();
 	// if we have classes or XPRs we must start loading after the level has been loaded, do that now
 	if (LoadClassNames.Num() || GameClass->GetDefaultObject<AGameInfo>()->RequiredXPRs.Num())
 	{
@@ -534,7 +535,8 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 				bPreloadedLevel = true;
 				// reload the game class
 				GameClass = (UClass*)StaticLoadObject(UClass::StaticClass(), NULL, URL.GetOption(TEXT("GAME="), TEXT("Engine.GameInfo")), NULL, LOAD_NoWarn, NULL);
-				checkSlow(GameClass && GameClass->IsChildOf(AGameInfo::StaticClass()));
+				if (!GameClass || !GameClass->IsChildOf(AGameInfo::StaticClass()))
+					GameClass = AGameInfo::StaticClass();
 			}
 		}
 		if (Error == TEXT(""))

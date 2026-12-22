@@ -304,17 +304,17 @@ void UPackageMap::Compute()
 			// replicates needs them. For an unpatched file the last generation equals the counts.
 			if( Info.LocalGeneration>0 )
 			{
-				Info.ObjectCount  = Min( Info.ObjectCount, Info.Linker->Summary.Generations(Info.LocalGeneration-1).ExportCount );
-				Info.NameCount    = Min( Info.NameCount,   Info.Linker->Summary.Generations(Info.LocalGeneration-1).NameCount   );
+				Info.ObjectCount  = Clamp( Info.Linker->Summary.Generations(Info.LocalGeneration-1).ExportCount, 0, Info.ObjectCount );
+				Info.NameCount    = Clamp( Info.Linker->Summary.Generations(Info.LocalGeneration-1).NameCount,   0, Info.NameCount   );
 			}
-			if( Info.RemoteGeneration==0 )
+			if( Info.RemoteGeneration<=0 )
 			{
 				Info.RemoteGeneration = Info.LocalGeneration;
 			}
 			if( Info.RemoteGeneration<Info.LocalGeneration )
 			{
-				Info.ObjectCount  = Min( Info.ObjectCount, Info.Linker->Summary.Generations(Info.RemoteGeneration-1).ExportCount );
-				Info.NameCount    = Min( Info.NameCount,   Info.Linker->Summary.Generations(Info.RemoteGeneration-1).NameCount   );
+				Info.ObjectCount  = Clamp( Info.Linker->Summary.Generations(Info.RemoteGeneration-1).ExportCount, 0, Info.ObjectCount );
+				Info.NameCount    = Clamp( Info.Linker->Summary.Generations(Info.RemoteGeneration-1).NameCount,   0, Info.NameCount   );
 			}
 			MaxObjectIndex       += Info.ObjectCount;
 			MaxNameIndex         += Info.NameCount;

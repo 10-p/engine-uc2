@@ -1198,7 +1198,7 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 				}
 			}
 		}
-		else if( ParseCommand(&Text,TEXT("LOGIN")) )
+		else if( ParseCommand(&Text,TEXT("LOGIN")) && !Connection->bPassedLogin )
 		{
 			// Admit or deny the player here.
 			INT Response=0;
@@ -1231,9 +1231,10 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 				Connection->State = USOCK_Closed;
 				return;
 			}
+			Connection->bPassedLogin = true;
 			WelcomePlayer( Connection );
 		}
-		else if( ParseCommand(&Text,TEXT("JOIN")) && !Connection->Actor )
+		else if( ParseCommand(&Text,TEXT("JOIN")) && !Connection->Actor && Connection->bPassedLogin )
 		{
 
 			// Make sure Client is verified
@@ -1268,6 +1269,17 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 			FString SplitRequestURL = Connection->RequestURL;
 			Parse( Text, TEXT("GAMEPAD="), GamePadIndex );
 			Parse( Text, TEXT("URL="), SplitRequestURL );
+
+			// A split player joins beside the connection's own, four at most.
+			INT NumSplitPlayers = 0;
+			for( INT i=0; i<Connection->Children.Num(); i++ )
+				if( Connection->Children(i)->Actor )
+					NumSplitPlayers++;
+			if( !Connection->Actor || NumSplitPlayers>=3 )
+			{
+				debugf( NAME_DevSplitScreen, TEXT("JOINSPLIT: refused, %i split players"), NumSplitPlayers );
+				return;
+			}
 
 			// check we don't already have this joinsplit dude
 			for( INT i=0; i<Connection->Children.Num(); i++ )
