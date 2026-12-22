@@ -564,7 +564,7 @@ void ULinkerLoad::VerifyImport( INT i )
 		}
 		catch( const TCHAR* Error )//oldver
 		{
-			appThrowf( Error );
+			appThrowf( TEXT("%s"), Error );
 		}
 	}
 	else

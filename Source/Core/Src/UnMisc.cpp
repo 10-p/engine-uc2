@@ -2444,7 +2444,7 @@ CORE_API void VARARGS appUnwindf( const TCHAR* Fmt, ... )
 		appStrncat( GErrorHist, TEXT(" <- "), ARRAY_COUNT(GErrorHist) );
 	appStrncat( GErrorHist, TempStr, ARRAY_COUNT(GErrorHist) );
 
-	debugf( NAME_Critical, TempStr );
+	debugf( NAME_Critical, TEXT("%s"), TempStr );
 }
 
 /*-----------------------------------------------------------------------------
