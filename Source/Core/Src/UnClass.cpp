@@ -1822,6 +1822,9 @@ void UClass::Serialize( FArchive& Ar )
 	}
 	Ar << Dependencies << PackageImports;
 	Ar << ClassWithin << ClassConfigName;
+	// A settings file is named, never placed.
+	if( appStrchr(*ClassConfigName,'/') || appStrchr(*ClassConfigName,'\\') || appStrchr(*ClassConfigName,':') )
+		ClassConfigName = NAME_System;
 	Ar << HideCategories;
 
 	// Defaults.

@@ -70,6 +70,8 @@ CORE_API void* appGetDllHandle( const TCHAR* DllName );
 CORE_API void appFreeDllHandle( void* DllHandle );
 CORE_API void* appGetDllExport( void* DllHandle, const TCHAR* ExportName );
 CORE_API void appLaunchURL( const TCHAR* URL, const TCHAR* Parms=NULL, FString* Error=NULL );
+CORE_API UBOOL appIsWebURL( const TCHAR* URL );
+CORE_API FString appScriptFilename( const TCHAR* InName );
 CORE_API void appSystemCmd( const TCHAR* Cmd, const TCHAR* Parms=NULL, FString* Error=NULL );
 CORE_API void* appCreateProc( const TCHAR* URL, const TCHAR* Parms );
 CORE_API UBOOL appGetProcReturnCode( void* ProcHandle, INT* ReturnCode );

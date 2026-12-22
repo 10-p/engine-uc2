@@ -1577,6 +1577,9 @@ void UObject::SaveConfig( DWORD Flags, const TCHAR* InFilename )
 	:	(PerObject && Outer!=GObjTransientPkg)
 	?	GetOuter()->GetName()
 	:	*GetClass()->ClassConfigName;
+	const FString OwnFile = appScriptFilename( Filename );
+	if( !InFilename )
+		Filename = *OwnFile;
 	//epic moelfke: use PropertyLink instead of a slower TFieldIterator
 	for (UProperty* It = GetClass()->PropertyLink; It; It = It->PropertyLinkNext)
 	{
@@ -2839,6 +2842,8 @@ UBOOL UObject::StaticExec( const TCHAR* Cmd, FOutputDevice& Ar )
 				FString fileName;
 				if ( !Parse(Str, TEXT("FILE="), fileName) || fileName == TEXT("") )
 					fileName = TEXT("Z:\\uc2.uprof");
+				else
+					fileName = appScriptFilename( *fileName );
 
 				FArchive* Archive = GFileManager->CreateFileWriter(*fileName);
 				if( Archive )
