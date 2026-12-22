@@ -4847,6 +4847,27 @@ IMPLEMENT_FUNCTION( UObject, 118, execDisable );
 // Property text //
 ///////////////////
 
+// Room for a property's value as text: strings, lists and structs take what they hold.
+static INT PropertyTextRoom( UProperty* Property, BYTE* Value )
+{
+	guardSlow(PropertyTextRoom);
+	INT Room = 1024;
+	UStrProperty*    Str    = Cast<UStrProperty>( Property );
+	UArrayProperty*  Array  = Cast<UArrayProperty>( Property );
+	UStructProperty* Struct = Cast<UStructProperty>( Property );
+	if( Str )
+		Room += ((FString*)Value)->Len();
+	else if( Array )
+		for( INT i=0; i<((FArray*)Value)->Num(); i++ )
+			Room += PropertyTextRoom( Array->Inner, (BYTE*)((FArray*)Value)->GetData() + i*Array->Inner->ElementSize );
+	else if( Struct )
+		for( TFieldIterator<UProperty> It(Struct->Struct); It; ++It )
+			for( INT i=0; i<It->ArrayDim; i++ )
+				Room += PropertyTextRoom( *It, Value + It->Offset + i*It->ElementSize );
+	return Room;
+	unguardSlow;
+}
+
 void UObject::execGetPropertyText( FFrame& Stack, RESULT_DECL )
 {
 	guardSlow(UObject::execGetPropertyText);
@@ -4857,9 +4878,9 @@ void UObject::execGetPropertyText( FFrame& Stack, RESULT_DECL )
 	UProperty* Property=FindField<UProperty>( Class, *PropName );
 	if( Property && (Property->GetFlags() & RF_Public) )
 	{
-		TCHAR Temp[1024]=TEXT("");//!!
-		Property->ExportText( 0, Temp, (BYTE*)this, (BYTE*)this, PPF_Localized );
-		*(FString*)Result = Temp;
+		TArray<TCHAR> Temp( PropertyTextRoom( Property, (BYTE*)this + Property->Offset ) );
+		Property->ExportText( 0, &Temp(0), (BYTE*)this, (BYTE*)this, PPF_Localized );
+		*(FString*)Result = &Temp(0);
 	}
 	else *(FString*)Result = TEXT("");
 

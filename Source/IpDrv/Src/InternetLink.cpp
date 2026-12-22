@@ -1079,7 +1079,7 @@ FArchiveUdpReader::FArchiveUdpReader( BYTE* InData, INT InLength )
 void FArchiveUdpReader::Serialize( void* V, INT l )
 {
 	guard(FArchiveUdpReader::Serialize);
-	if( l <= Length )
+	if( l>=0 && l<=Length )
 	{
         appMemcpy( V, Data, l );
 		Data += l;
