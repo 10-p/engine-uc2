@@ -1173,21 +1173,25 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 			// Client specifying his generation.
 			FGuid Guid(0,0,0,0);
 			Parse( Text, TEXT("GUID=" ), Guid );
-			for( TArray<FPackageInfo>::TIterator It(*Connection->PackageMap->List); It; ++It )
-				if( It->Guid==Guid )
-					Parse( Text, TEXT("GEN=" ), It->RemoteGeneration );
+			for( INT i=0; i<Connection->PackageMap->List->Num() && !Connection->Actor; i++ )
+				if( (*Connection->PackageMap->List)(i).Guid==Guid )
+				{
+					Connection->PackageMap->Own();
+					Parse( Text, TEXT("GEN=" ), (*Connection->PackageMap->List)(i).RemoteGeneration );
+				}
 		}
 		else if( ParseCommand( &Text, TEXT("SKIP") ) )
 		{
 			FGuid Guid(0,0,0,0);
 			Parse( Text, TEXT("GUID=" ), Guid );
-			if( Connection->PackageMap )
+			if( Connection->PackageMap && !Connection->Actor )
 			{
 				for (INT i = 0;i < Connection->PackageMap->List->Num(); i++)
 				{
-					if ((*Connection->PackageMap->List)(i).Guid == Guid)
+					if ((*Connection->PackageMap->List)(i).Guid == Guid && ((*Connection->PackageMap->List)(i).PackageFlags & PKG_ClientOptional))
 					{
 						debugf(TEXT("User skipped download of '%s'"), *(*Connection->PackageMap->List)(i).URL);
+						Connection->PackageMap->Own();
 						Connection->PackageMap->List->Remove(i);
 						break;
 					}

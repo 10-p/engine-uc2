@@ -120,6 +120,7 @@ class CORE_API UPackageMap : public UObject
 	virtual UBOOL SupportsPackage( UObject* InOuter );
 	void Copy( UPackageMap* Other );
 	void CopyLinkers( UPackageMap* Other );
+	void Own();
 	//epic moelfke: added constructor to initialize pointers
 	UPackageMap()
 	{

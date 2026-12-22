@@ -235,7 +235,7 @@ void UNetPendingLevel::NotifyReceivedText( UNetConnection* Connection, const TCH
 			Connection->State = USOCK_Closed;
 		}
 	}
-	else if( ParseCommand( &Text, TEXT("USES") ) )
+	else if( ParseCommand( &Text, TEXT("USES") ) && !Success )
 	{
 		// Dependency information.
 		TCHAR PackageName[NAME_SIZE]=TEXT("");

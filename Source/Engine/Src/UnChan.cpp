@@ -1733,7 +1733,8 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 	{
 		// Receiving a file sent from the other side.
 		checkSlow(Bunch.GetNumBytes());
-		Download->ReceiveData( Bunch.GetData(), Bunch.GetNumBytes() );
+		if( Download )
+			Download->ReceiveData( Bunch.GetData(), Bunch.GetNumBytes() );
 	}
 	else
 	{
@@ -1753,11 +1754,17 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 				// User cancelled optional file download.
 				// Remove it from the package map
 				debugf( TEXT("User skipped download of '%s'"), SrcFilename );
-				Connection->PackageMap->List->Remove( PackageIndex );
+				if( !Connection->Actor && Connection->PackageMap->List->IsValidIndex(PackageIndex) && (*Connection->PackageMap->List)(PackageIndex).URL==SrcFilename && ((*Connection->PackageMap->List)(PackageIndex).PackageFlags & PKG_ClientOptional) )
+				{
+					Connection->PackageMap->Own();
+					Connection->PackageMap->List->Remove( PackageIndex );
+				}
+				delete SendFileAr;
+				SendFileAr = NULL;
 				return;
 			}
 		}
-		else
+		else if( !*SrcFilename )	// One request for each channel.
 		{
 			// Request to send a file.
 			FGuid Guid;
@@ -1791,6 +1798,11 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 		}
 
 		// Illegal request; refuse it by closing the channel.
+		if( SendFileAr )
+		{
+			delete SendFileAr;
+			SendFileAr = NULL;
+		}
 		debugf( NAME_DevNet, LocalizeError(TEXT("NetInvalid"),TEXT("Engine")) );
 		FOutBunch Bunch( this, 1 );
 		SendBunch( &Bunch, 0 );
@@ -1809,7 +1821,7 @@ void UFileChannel::Tick()
 	while( !bOpenedLocally && SendFileAr && IsNetReady(LanPlay) && (Size=MaxSendBytes())!=0 )
 	{
 		// Sending.
-		INT Remaining = (*Connection->PackageMap->List)(PackageIndex).FileSize - SentData;
+		INT Remaining = SendFileAr->TotalSize()-SentData;
 		FOutBunch Bunch( this, Size>=Remaining );
 		Size = Min( Size, Remaining );
 		BYTE* Buffer = (BYTE*)appAlloca( Size );
@@ -1860,14 +1872,14 @@ void UFileChannel::Destroy()
 FString UFileChannel::Describe()
 {
 	guard(UFileChannel::Describe);
-	FPackageInfo& Info = (*Connection->PackageMap->List)(PackageIndex);
+	const INT FileSize = Connection->PackageMap->List->IsValidIndex(PackageIndex) ? (*Connection->PackageMap->List)(PackageIndex).FileSize : 0;
 	return FString::Printf
 	(
 		TEXT("File='%s', %s=%i/%i "),
 		bOpenedLocally ? (Download?Download->TempFilename:TEXT("")): SrcFilename,
 		bOpenedLocally ? TEXT("Received") : TEXT("Sent"),
 		bOpenedLocally ? (Download?Download->Transfered:0): SentData,
-		Info.FileSize
+		FileSize
 	) + UChannel::Describe();
 	unguard;
 }
