@@ -57,7 +57,15 @@ UBOOL UPackageMapLevel::SerializeObject( FArchive& Ar, UClass* Class, UObject*& 
 			// Static object.
 			Ar.SerializeInt( Index, MaxObjectIndex );
 			if( !Ar.IsError() )
+			{
 				Object = IndexToObject( Index, 1 );
+
+				// A map's actor that is gone from the level is loaded from the file again, outside any level: it is none.
+				AActor* Actor = Cast<AActor>(Object);
+				ULevel* Level = Actor && !Actor->XLevel && Connection->Driver && Connection->Driver->Notify ? Connection->Driver->Notify->NotifyGetLevel() : NULL;
+				if( Level && Actor->GetOuter()==Level->GetOuter() )
+					Object = NULL;
+			}
 			// Diagnostic, which export a static index named when it resolves to nothing here.
 			if( !Object && !Ar.IsError() )
 			{

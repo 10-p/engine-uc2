@@ -997,6 +997,13 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 		UObject* Object;
 		Bunch << Object;
 		AActor* InActor = Cast<AActor>( Object );
+		if( InActor && ((!InActor->bStatic && !InActor->bNoDelete) || InActor->XLevel!=Level) )
+		{
+			// Only the level's persistent actors are sent by reference: this one has another channel, or no level.
+			debugf( NAME_DevNet, TEXT("Received a reference to %s for a new channel"), InActor->GetFullName() );
+			bBroken = true;
+			return;
+		}
 		if( InActor==NULL )
 		{
 			// Transient actor.
@@ -1031,8 +1038,12 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 				{
 					InActor = Level->SpawnActor( ActorClass, NAME_None, Location, Rotation, NULL, IGNORE_SPAWN_Collision|IGNORE_SPAWN_DetailLevel, 1 );					
 				}
+				if ( !InActor )
+				{
+					bBroken = true;
+					return;
+				}
 			}
-			check(InActor);
 		}
 		//scion rwd - net debug
 		if (InActor->bNetDebug)
@@ -1108,6 +1119,13 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			BYTE Element=0;
 			if( It->ArrayDim != 1 )
 				Bunch << Element;
+			if( Element >= It->ArrayDim )
+			{
+				// Not an element of this property.
+				debugf( NAME_DevNet, TEXT("Received element %i of %s in %s"), Element, It->GetName(), Actor->GetFullName() );
+				Bunch.SetInError();
+				return;
+			}
 
 			// Pointer to destiation.
 			BYTE* DestActor  = (BYTE*)Actor;
@@ -1151,6 +1169,21 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			INT   Offset = It->Offset + Element*It->ElementSize;
 			BYTE* Data   = DestActor ? (DestActor + Offset) : NewZeroed<BYTE>(GMem,It->ElementSize);
 			It->NetSerializeItem( Bunch, Connection->PackageMap, Data );
+			// An owner or a base that this actor owns or carries, itself or further up, is none.
+			if( Data==(BYTE*)&Actor->Owner )
+				for( AActor* Top=Actor->Owner; Top; Top=Top->Owner )
+					if( Top==Actor )
+					{
+						Actor->Owner = NULL;
+						break;
+					}
+			if( Data==(BYTE*)&Actor->Base )
+				for( AActor* Top=Actor->Base; Top; Top=Top->Base )
+					if( Top==Actor )
+					{
+						Actor->Base = NULL;
+						break;
+					}
 
 			if( DestValid )
 			{
@@ -1208,6 +1241,8 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 				}
 			}
 		}
+		else
+			bJustSpawned = 0;
 
 		// Handle function calls.
 		if( FieldCache && Cast<UFunction>(FieldCache->Field,CLASS_IsAUFunction) )
