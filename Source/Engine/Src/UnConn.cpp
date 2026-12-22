@@ -326,9 +326,9 @@ void UNetConnection::ReceivedRawPacket( void* InData, INT Count )
 			FBitReader Reader( Data, BitSize );
 			ReceivedPacket( Reader );
 		}
-		else appErrorf( TEXT("Packet missing trailing 1") );
+		else debugf( NAME_DevNetTraffic, TEXT("Packet missing trailing 1") );
 	}
-	else appErrorf( TEXT("Received zero-size packet") );
+	else debugf( NAME_DevNetTraffic, TEXT("Received zero-size packet") );
 
 	unguard;
 }
@@ -514,7 +514,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 	// Handle PacketId.
 	if( Reader.IsError() )
 	{
-		appErrorf( TEXT("Packet too small") );
+		debugf( NAME_DevNetTraffic, TEXT("Packet too small") );
 		return;
 	}
 
@@ -542,7 +542,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 		UBOOL IsAck = Reader.ReadBit();
 		if( Reader.IsError() )
 		{
-			appErrorf( TEXT("Bunch missing ack flag") );
+			debugf( NAME_DevNetTraffic, TEXT("Bunch missing ack flag") );
 			SendAck(PacketId);
 			return;
 		}
@@ -554,8 +554,15 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 			_WORD AckPacketId = Reader.ReadInt(MAX_PACKETID);
 			if( Reader.IsError() )
 			{
-				appErrorf( TEXT("Bunch missing ack") );
+				debugf( NAME_DevNetTraffic, TEXT("Bunch missing ack") );
 				SendAck(PacketId);
+				return;
+			}
+
+			// Only a packet that was sent can be acknowledged.
+			if( !UC2OldAcks() && PacketIdDelta( AckPacketId, OutPacketId )>=0 )
+			{
+				debugf( NAME_DevNetTraffic, TEXT("Ack of packet %i, which was not sent"), (INT)AckPacketId );
 				return;
 			}
 
@@ -628,7 +635,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 			INT HeaderPos      = Reader.GetPosBits();
 			if( Reader.IsError() )
 			{
-				appErrorf( TEXT("Bunch header overflowed") );
+				debugf( NAME_DevNetTraffic, TEXT("Bunch header overflowed") );
 				SendAck(PacketId);
 				return;
 			}
@@ -636,7 +643,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 			if( Reader.IsError() )
 			{
 				// Bunch claims it's larger than the enclosing packet.
-				appErrorf( TEXT("Bunch data overflowed (%i %i+%i/%i)"), StartPos, HeaderPos, BunchDataBits, Reader.GetNumBits() );
+				debugf( NAME_DevNetTraffic, TEXT("Bunch data overflowed (%i %i+%i/%i)"), StartPos, HeaderPos, BunchDataBits, Reader.GetNumBits() );
 				SendAck(PacketId);
 				return;
 			}
@@ -649,7 +656,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 			// Can't handle other channels until control channel exists.
 			if( !Channels[Bunch.GetChannelIndex()] && !Channels[0] && (Bunch.GetChannelIndex()!=0 || Bunch.ChType!=CHTYPE_Control) )
 			{
-				appErrorf( NAME_DevNetTraffic, TEXT("Received bunch before connected") );
+				debugf( NAME_DevNetTraffic, TEXT("Received bunch before connected") );
 				SendAck(PacketId);
 				return;
 			}
@@ -681,7 +688,7 @@ void UNetConnection::ReceivedPacket( FBitReader& Reader )
 				if( !UChannel::IsKnownChannelType(Bunch.ChType) )
 				{
 					// Unknown type.
-					appErrorf( TEXT("Connection unknown channel type (%i)"), Bunch.ChType );
+					debugf( NAME_DevNetTraffic, TEXT("Connection unknown channel type (%i)"), Bunch.ChType );
 					SendAck(PacketId);
 					return;
 				}

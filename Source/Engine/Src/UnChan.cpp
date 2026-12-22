@@ -102,7 +102,7 @@ FArchive& operator<<(FArchive& Ar,FNetString& NetString)
 {
 	Ar << NetString.Length;
 	// Detect buffer overrun attacks
-	if (Ar.IsLoading() && NetString.Length > (MAX_STRING_SERIALIZE_SIZE - 1))
+	if (Ar.IsLoading() && (NetString.Length < 0 || NetString.Length > (MAX_STRING_SERIALIZE_SIZE - 1)))
 	{
 		Ar.SetInError();
 		return Ar;
@@ -127,7 +127,7 @@ FArchive& operator<<(FArchive& Ar,FNetString& NetString)
 		// buffer overruns in the FBunchOut class
 		for (INT Index = 0; Index < NetString.Length; Index++)
 		{
-			BYTE b;
+			BYTE b = 0;
 			Ar << b;
 			ReadFrom[Index] = b;
 		}
@@ -683,7 +683,7 @@ void UControlChannel::ReceivedBunch( FInBunch& Bunch )
 		//jg -- Changed to use my memory friendly class
 		FNetStringRead Text;
 		Bunch << Text;
-		if( Bunch.IsError() )
+		if( Bunch.IsError() || Connection->State==USOCK_Closed )
 			break;
 #if DO_ENABLE_NET_TEST
 		UC2NetTestNoteText( Connection, *Text, 0 );	// [UC2NetTest] Drop= triggers (UC2NetTest.cpp)
@@ -1281,7 +1281,7 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 		}
 		else if( FieldCache )
 		{
-			appErrorf( TEXT("Invalid replicated field %i in %s"), RepIndex, Actor->GetFullName() );
+			debugf( NAME_DevNet, TEXT("Invalid replicated field %i in %s"), RepIndex, Actor->GetFullName() );
 			return;
 		}
 	}
