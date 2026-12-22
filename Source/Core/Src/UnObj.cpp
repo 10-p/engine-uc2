@@ -410,7 +410,11 @@ UBOOL UObject::ConditionalDestroy()
 		// make sure that Super.Destroy is being called
 		DWORD SavedFlags = GetFlags();
 		ClearFlags( RF_DebugDestroy );
+		const INT ObjIndex = Index;
 		Destroy();
+		// (A channel that is collected with its connection is deleted by it, inside its own Destroy.)
+		if( GObjObjects(ObjIndex)!=this )
+			return 1;
 		if( !(GetFlags()&RF_DebugDestroy) ) {
 			appErrorf( TEXT("%s failed to route Destroy"), GetFullName() );
 		}
