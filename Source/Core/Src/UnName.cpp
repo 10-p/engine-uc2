@@ -290,7 +290,7 @@ CORE_API FArchive& operator<<( FArchive& Ar, FNameEntry& E )
 	Ar << Str;
 	if (Ar.IsLoading())
 	{
-		appStrcpy(E.Name,*Str);
+		appStrcpy(E.Name,*Str.Left(NAME_SIZE-1));
 	}
 	return Ar << E.Flags;
 	unguard;

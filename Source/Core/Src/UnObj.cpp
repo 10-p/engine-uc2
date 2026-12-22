@@ -5076,7 +5076,7 @@ UObject* UObject::StaticAllocateObject
 		// If its outer is the transient package
 		(InOuter == GetTransientPackage() ||
 		// Or its outer is contained within the transient package
-		InOuter->IsIn(GetTransientPackage()) ||
+		InOuter == NULL || InOuter->IsIn(GetTransientPackage()) ||
 		// Or it was requested to be spawned as a transient
 		InFlags & RF_Transient ||
 		// Or its class type is marked as transient

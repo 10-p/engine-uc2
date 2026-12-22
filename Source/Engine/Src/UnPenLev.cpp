@@ -498,7 +498,7 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 #ifndef FINAL_RELEASE
 		}
 		#if UNICODE
-		catch( TCHAR* CatchError )
+		catch( const TCHAR* CatchError )
 		#else
 		catch( char* CatchError )
 		#endif

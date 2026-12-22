@@ -241,12 +241,9 @@ CORE_API FArchive& operator<<( FArchive& Ar, FString& A )
 	if( Ar.IsLoading() )
 	{
 		// Protect against network packets allocating too much memory
-		if( Ar.ArMaxSerializeSize && (SaveNum>Ar.ArMaxSerializeSize || SaveNum<-Ar.ArMaxSerializeSize) )
-		{
-			Ar.ArIsError = 1;
-			Ar.ArIsCriticalError = 1;
+		// and against files that name more than they hold
+		if( !Ar.CheckCount( SaveNum<-MAXINT ? INDEX_NONE : Abs(SaveNum) ) )
 			return Ar;
-		}
 
 		A.ArrayMax = A.ArrayNum = Abs(SaveNum);
 		A.Realloc( sizeof(TCHAR) );
