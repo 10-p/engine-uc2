@@ -331,7 +331,7 @@ public:
 
 		// If filename not specified, use default.
 		TCHAR Filename[256];
-		appStrcpy( Filename, InFilename ? InFilename : *SystemIni );
+		appStrncpy( Filename, InFilename ? InFilename : *SystemIni, ARRAY_COUNT(Filename)-4 );	// room for ".ini"
 
 		ValidateFileName(Filename);
 
@@ -355,7 +355,7 @@ public:
 		if ( InFilename )
 		{
 			TCHAR Filename[256];
-			appStrcpy( Filename, InFilename );
+			appStrncpy( Filename, InFilename, ARRAY_COUNT(Filename)-4 );
 			ValidateFileName(Filename);
 
 			FConfigFile* File = Find(Filename, 0);
