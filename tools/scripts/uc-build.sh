@@ -12,10 +12,10 @@
 #                      only so the targets could be, and System/ gets the shipped file back for them
 #   --out <dir>        the work tree; the result is <dir>/System/<Pkg>.u (with the shipped .u of every other
 #                      package beside it, so the folder is a complete System for checking)
-#   --shipped <dir>    the shipped script packages (default <repo>/../assets/uc2-assets/System: the game folder's .u
+#   --shipped <dir>    the shipped script packages (default <repo>/../../unreal-assets/uc2-assets/System: the game folder's .u
 #                      are the shipped ones, patches/shipped.sha256 checks them)
 #   --assets <dir>     the game tree: its content folders (Textures, StaticMeshes, ...) are linked into the work tree
-#                      and its System/ provides the .int files and Epic's inis (default <repo>/../assets/uc2-assets)
+#                      and its System/ provides the .int files and Epic's inis (default <repo>/../../unreal-assets/uc2-assets)
 #   --retail-inis <d>  a System/ whose Characters.ini, Gametypes.ini and Maplists.ini the strip loads instead of the
 #                      asset tree's (default `none`: the asset tree's, the inis the game runs with; the pipeline proof
 #                      passes the retail disc's, which the shipped defaults carry)
@@ -50,7 +50,7 @@ repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(cd "$repo/.." && pwd)
 classes="" out="" packages="" keep="" mem=3G keep_text=0 headers=0 links=()
 # Defaults: the game folder beside the repo (its System/ holds the 17 shipped .u and the inis the game runs with).
-assets=$work/assets/uc2-assets
+assets=$work/../unreal-assets/uc2-assets
 shipped=$assets/System retail=none
 ucc=$repo/build-native/Source/UCC/ucc-bin
 capped=$work/bin/capped

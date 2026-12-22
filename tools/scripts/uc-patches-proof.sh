@@ -8,9 +8,9 @@
 #                    purpose: commit the new file with the patch)
 #     --ref <dir>    dev machine only: P2 also compares its build, bytecode by bytecode, with the System folder of
 #                    another build (e.g. <repo>/../run/t1-ref/System)
-#     --shipped <dir> the shipped .u (default <repo>/../assets/uc2-assets/System, the game folder's); other options go to uc-build.sh
+#     --shipped <dir> the shipped .u (default <repo>/../../unreal-assets/uc2-assets/System, the game folder's); other options go to uc-build.sh
 #     --retail-inis <dir>  P1 only: the per-class inis the shipped packages were stripped with (default
-#                    <repo>/../assets/uc2-retail-assets/System, the retail disc's). P2 and P3 strip with the game
+#                    <repo>/../../unreal-assets/uc2-retail-assets/System, the retail disc's). P2 and P3 strip with the game
 #                    folder's inis, as the build does.
 #     --engine-textures <dir>  P1 only, dev only: Epic's Engine source folder (default <repo>/../epic-sources/
 #                    uc2-avaris-2226/Engine). Engine.u holds 68 textures that `#exec TEXTURE IMPORT` made from image files the disc
@@ -44,9 +44,9 @@ reference=$repo/patches/reference.sha256
 write_ref=0
 # The WorkUnreal layout: the game folder holds the 17 shipped .u and the content; the retail disc's System/ the
 # inis P1 needs.
-content=$work/assets/uc2-assets
+content=$work/../unreal-assets/uc2-assets
 shipped=$content/System
-retail_inis=$work/assets/uc2-retail-assets/System
+retail_inis=$work/../unreal-assets/uc2-retail-assets/System
 capped=$work/bin/capped
 [ -x "$capped" ] || capped=none
 SP=$repo/Source/Engine/Inc/ScriptPatches.h

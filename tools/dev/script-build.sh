@@ -44,7 +44,7 @@ set -euo pipefail
 
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(cd "$repo/.." && pwd)
-assets=${UC2_ASSETS_DIR:-$work/assets/uc2-assets}
+assets=${UC2_ASSETS_DIR:-$work/../unreal-assets/uc2-assets}
 epic=${UC2_EPIC_SOURCES:-$work/epic-sources/uc2-avaris-2226}
 # The shipped script packages, the baseline for conforming and comparing. Not the asset tree's System/: some of its
 # packages may be rebuilt ones (System/SCRIPTS.txt), and conforming against

@@ -130,15 +130,15 @@ string(APPEND _help "the content folders Textures/, StaticMeshes/, ...: tools/co
 string(APPEND _help "without the script patches: -DUE_SCRIPT_PATCHES=OFF.")
 
 # The game folder: the cache variable, else the environment variable the dev tools read (tools/dev/mkrun-uc2.sh),
-# else the cooked tree beside the repo (<repo>/../assets/uc2-assets) when it is there.
+# else the cooked tree beside the repo (<repo>/../../unreal-assets/uc2-assets) when it is there.
 set(_assets "${UE_ASSETS_DIR}")
 set(_from "UE_ASSETS_DIR")
 if(NOT _assets AND DEFINED ENV{UC2_ASSETS_DIR})
   set(_assets "$ENV{UC2_ASSETS_DIR}")
   set(_from "the UC2_ASSETS_DIR environment variable")
 endif()
-if(NOT _assets AND EXISTS "${CMAKE_SOURCE_DIR}/../assets/uc2-assets/System")
-  get_filename_component(_assets "${CMAKE_SOURCE_DIR}/../assets/uc2-assets" ABSOLUTE)
+if(NOT _assets AND EXISTS "${CMAKE_SOURCE_DIR}/../../unreal-assets/uc2-assets/System")
+  get_filename_component(_assets "${CMAKE_SOURCE_DIR}/../../unreal-assets/uc2-assets" ABSOLUTE)
   set(_from "found beside the repo")
 endif()
 if(NOT _assets)
