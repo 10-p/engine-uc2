@@ -72,7 +72,15 @@ CORE_API void* appGetDllExport( void* DllHandle, const TCHAR* ExportName );
 CORE_API void appLaunchURL( const TCHAR* URL, const TCHAR* Parms=NULL, FString* Error=NULL );
 CORE_API UBOOL appIsWebURL( const TCHAR* URL );
 CORE_API UBOOL appServerScripts();
+// Above 0 while the commands of a key or an alias run; for as long as one of these is in scope.
+CORE_API extern INT GKeyCommands;
+struct FKeyCommands
+{
+	FKeyCommands()	{ GKeyCommands++; }
+	~FKeyCommands()	{ GKeyCommands--; }
+};
 CORE_API UBOOL appPackageOpened( const TCHAR* Filename );
+CORE_API UBOOL appIsFolderSetting( const TCHAR* Section, const TCHAR* Key );
 CORE_API UBOOL appKeptSetting( const TCHAR* Section, const TCHAR* Key );
 CORE_API FString appScriptFilename( const TCHAR* InName );
 CORE_API void appSystemCmd( const TCHAR* Cmd, const TCHAR* Parms=NULL, FString* Error=NULL );
@@ -319,7 +327,7 @@ CORE_API UBOOL appIsGlobalOptionToken( const TCHAR* Token );
 // token quoted ("-ini:...=a b"); the value is WRITTEN into the ini (the file is marked dirty), not just
 // overridden for the run. Called once by appInit, right after GConfig->Init.
 CORE_API void appApplyIniOverrides();
-// A test key of the system ini (Avaris.ini), set from outside with -ini:. One-shot: read once
+// A test key of the system ini (Avaris.ini), set with -ini: on this command line and by nothing else. One-shot: read once
 // and taken out of the in-memory ini of every named section, so a test hook never persists into Avaris.ini (a later
 // run of the same tree, or the web's saved ini, cannot inherit it). The value comes from the first section that has
 // the key. Returns whether it was there.

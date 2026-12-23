@@ -1885,6 +1885,7 @@ CORE_API UBOOL appIsWebURL( const TCHAR* URL )
 // ends. They start no programs and choose no folders. A dedicated server has none.
 //
 static UBOOL GServerPackageOpened = 0;
+CORE_API INT GKeyCommands=0;
 CORE_API UBOOL appServerScripts()
 {
 	return GIsNetClient || (GIsClient && GServerPackageOpened);
@@ -1912,11 +1913,19 @@ CORE_API UBOOL appPackageOpened( const TCHAR* Filename )
 }
 
 //
-// Whether a setting keeps its value: while a server's scripts may run, the ones that name folders and files to write.
+// Whether a setting names a folder, or a file that is written.
+//
+CORE_API UBOOL appIsFolderSetting( const TCHAR* Section, const TCHAR* Key )
+{
+	return !appStricmp( Section, TEXT("Core.System") ) || !appStricmp( Key, TEXT("WaveFile") );
+}
+
+//
+// Whether a setting keeps its value: while a server's scripts may run, the ones that name folders and files.
 //
 CORE_API UBOOL appKeptSetting( const TCHAR* Section, const TCHAR* Key )
 {
-	if( !appServerScripts() || (appStricmp( Section, TEXT("Core.System") ) && appStricmp( Key, TEXT("WaveFile") )) )
+	if( !appServerScripts() || !appIsFolderSetting( Section, Key ) )
 		return 0;
 	static UBOOL Logged = 0;
 	if( !Logged )
@@ -2125,6 +2134,9 @@ CORE_API UBOOL appIsGlobalOptionToken( const TCHAR* Token )
 //  - A token that starts with `-ini:` but cannot be parsed is logged and ignored: an unrecognised switch
 //    is otherwise silence.
 //
+// The settings this command line gave, as "Section:Key".
+static TArray<FString> GIniOverrides;
+
 CORE_API void appApplyIniOverrides()
 {
 	guard(appApplyIniOverrides);
@@ -2151,6 +2163,7 @@ CORE_API void appApplyIniOverrides()
 		TCHAR* Value = Eq + 1;
 		*Open = 0; *Close = 0; *Eq = 0;
 		GConfig->SetString( Section, Key, Value, File );
+		new(GIniOverrides)FString( FString::Printf( TEXT("%s:%s"), Section, Key ) );
 		debugf( NAME_Init, TEXT("Ini override: [%s] %s=%s (%s)"), Section, Key, Value, File );
 	}
 	unguard;
@@ -2167,8 +2180,12 @@ CORE_API UBOOL appReadTestKey( const TCHAR* Key, FString& Value, const TCHAR* Se
 	{
 		if( !Sections[i] )
 			continue;
+		// Only this command line's -ini: gives a test key.
+		UBOOL Given = 0;
+		for( INT j=0; j<GIniOverrides.Num(); j++ )
+			Given = Given || !appStricmp( *GIniOverrides(j), *FString::Printf( TEXT("%s:%s"), Sections[i], Key ) );
 		FString V;
-		if( !Found && GConfig->GetString( Sections[i], Key, V, GIni ) )
+		if( !Found && Given && GConfig->GetString( Sections[i], Key, V, GIni ) )
 		{
 			Value = V;
 			Found = 1;
