@@ -3031,7 +3031,7 @@ ULevel* UGameEngine::LoadMap( const FURL& URL, UPendingLevel* Pending, const TMa
 				Pending = NULL;
 
 			// Setup network package info.
-			if( PackageMap )
+			if( PackageMap && Pending )
 			{
 				PackageMap->Compute();
 				for (INT i = 0; i < PackageMap->List->Num(); i++)
