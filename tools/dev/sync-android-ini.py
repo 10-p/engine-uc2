@@ -25,6 +25,7 @@ DELTAS = [
     ('Default.ini', 'GUI.GUIController', 'bHideMouseCursor', 'False', 'True'),
     # The frame paced by the display.
     ('Default.ini', 'UC2GL4ESDrv.UC2GL4ESRenderDevice', 'UseVSync', 'False', 'True'),
+    ('Default.ini', 'UC2GL4Drv.UC2GL4RenderDevice', 'UseVSync', 'False', 'True'),
 ]
 
 def build(name):

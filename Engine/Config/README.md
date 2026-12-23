@@ -135,7 +135,7 @@ Android difference is an entry in the script's `DELTAS` and a row here.
 | `Default.ini` | `[SDL2Drv.SDL2Client] StartupFullscreen` | `False` | `True` | The window is the whole screen anyway (the client makes it so on Android). |
 | `Default.ini` | `[SDL2Drv.SDL2Client] UseMouse` | `True` | `False` | A phone is played with pads and the on-screen pad: the mouse is left out (also the compiled default on Android). |
 | `Default.ini` | `[GUI.GUIController] bHideMouseCursor` | `False` | `True` | No mouse, so the menus draw no cursor. |
-| `Default.ini` | `[UC2GL4ESDrv.UC2GL4ESRenderDevice] UseVSync` | `False` | `True` | The frame paced by the display: no tearing, and no frames the screen never shows (heat, battery). |
+| `Default.ini` | `[UC2GL4ESDrv.UC2GL4ESRenderDevice] UseVSync`, `[UC2GL4Drv.UC2GL4RenderDevice] UseVSync` | `False` | `True` | The frame paced by the display: no tearing, and no frames the screen never shows (heat, battery). |
 
 ## Config version
 
@@ -172,3 +172,4 @@ pre-commit gate checks the inis; its `docs/CONVENTIONS.md`, section "Ini config 
 | `4` | `[GUI.EmulatedJoypad] C=Back/Type` in place of `F1=Back`: an ini on version 3 has F1 as the pad's Back where a page shows a Back hint (the character page's bot switch and the dedicated server's scoreboard, their hints showing F1) and a plain key elsewhere; its C is a plain key that types in text fields. |
 | `5` | Nothing they use: the web `Default.ini` leaves out `[UC2GL4ESDrv.UC2GL4ESRenderDevice] GLESVersion` (the page is always WebGL 2), so a web `Avaris.ini` on version 4 keeps a `GLESVersion=3` that nothing reads. |
 | `6` | `[UC2GL4Drv.UC2GL4RenderDevice]`: the section; without it the device runs with its compiled defaults. |
+| `7` | The Android set's `[UC2GL4Drv.UC2GL4RenderDevice] UseVSync=True` (it was `False`): the frame paced by the display, as the GL4ES device's. |
