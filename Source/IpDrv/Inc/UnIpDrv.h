@@ -155,10 +155,9 @@ public:
 	}
 	UBOOL Resolved()
 	{
-#if __UNIX__
-		if( ThreadId==0 )
-			pthread_join(ResolveThread, NULL);
-#endif
+		// ThreadId==0 (set by the thread just before it exits) is the completion signal. The POSIX
+		// resolve thread is created PTHREAD_CREATE_DETACHED (the constructor above) and reaps itself:
+		// pthread_join on a detached thread is invalid (bionic aborts the process on it).
 		return ThreadId==0;
 	}
 	const TCHAR* GetError()
