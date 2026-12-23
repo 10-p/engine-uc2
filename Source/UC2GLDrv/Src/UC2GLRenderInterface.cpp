@@ -1568,7 +1568,7 @@ void FOpenGLRenderInterface::SetMaterialBlending( FOpenGLMaterialState* NewMater
 
 	// (GLES has no polygon mode, and gl4es' emulation of it does not survive real buffer
 	// objects: wireframe passes are drawn as lines by DrawPrimitive there.)
-	if( !RenDev->IsGLES )
+	if( RenDev->BindingHasPolygonMode() )
 		RenDev->glPolygonMode( GL_FRONT_AND_BACK, NewMaterialState->FillMode == FM_Wireframe ? GL_LINE : GL_FILL );
 
 	// Depth.
@@ -2370,7 +2370,7 @@ void FOpenGLRenderInterface::DrawPrimitive(EPrimitiveType PrimitiveType,INT Firs
 		if( RenDev->DrawName && !Programmed && !FFProgrammed )
 			RenDev->DrawName( DrawNameMix( Name, (QWORD)Pass + 1 ) );
 
-		if( RenDev->IsGLES && CurrentState->CurrentMaterialState->FillMode == FM_Wireframe && Type >= GL_TRIANGLES && DrawWireframe( Type, FirstIndex, Count ) )
+		if( !RenDev->BindingHasPolygonMode() && CurrentState->CurrentMaterialState->FillMode == FM_Wireframe && Type >= GL_TRIANGLES && DrawWireframe( Type, FirstIndex, Count ) )
 			;
 		else if( CurrentState->IndexBuffer )
 		{

@@ -33,6 +33,9 @@ Revision history:
 #if UC2_WITH_UC2GLDRV
 #include "UC2GLDrv.h"
 #endif
+#if UC2_WITH_UC2GL4DRV	// The OpenGL 4.1 / OpenGL ES 3.0 / WebGL 2 binding of UC2GLDrv
+#include "UC2GL4Drv.h"
+#endif
 #if UC2_WITH_UC2GL4ESDRV	// The GL4ES binding of UC2GLDrv (GLES2 natively, WebGL on the web)
 #include "UC2GL4ESDrv.h"
 #endif
@@ -917,6 +920,8 @@ struct FRenderSwitch { const TCHAR* Param; const TCHAR* Device; UBOOL RunsHere; 
 static const FRenderSwitch GRenderSwitches[] =
 {
 	{ TEXT("NULLRENDERER"), TEXT("Engine.NullRenderDevice"),			1 },
+	// (Before OPENGL: ParseParam takes a switch that only begins with the name.)
+	{ TEXT("OPENGL4"),      TEXT("UC2GL4Drv.UC2GL4RenderDevice"),		1 },	// UC2GLDrv on OpenGL 4.1 core, OpenGL ES 3.0 or WebGL 2
 	{ TEXT("OPENGL"),       TEXT("UC2GLDrv.UC2GLRenderDevice"),			UC2_DESKTOP_GL_RUNS },
 	{ TEXT("GL4ES"),        TEXT("UC2GL4ESDrv.UC2GL4ESRenderDevice"),	1 },	// The same driver on OpenGL ES through GL4ES
 };
@@ -1163,6 +1168,9 @@ int main( int argc, char** argv )
 #endif
 #if UC2_WITH_UC2GL4ESDRV
 		AUTO_INITIALIZE_REGISTRANTS_UC2GL4ESDRV;
+#endif
+#if UC2_WITH_UC2GL4DRV
+		AUTO_INITIALIZE_REGISTRANTS_UC2GL4DRV;
 #endif
 #if UC2_WITH_UC2ALAUDIO
 		AUTO_INITIALIZE_REGISTRANTS_UC2ALAUDIO;

@@ -597,7 +597,7 @@ struct FSelfTest
 			delete Half;
 			return;
 		}
-		if( RenDev->IsGLES )
+		if( !RenDev->BindingReadsDepth() )
 		{
 			// OpenGL ES cannot read a depth buffer back. The copy is probed instead: see ProbeDepth.
 			TArray<DWORD> Expected;
