@@ -635,7 +635,7 @@ refreshes on. Linux has no such wait: its frames end at the swaps; the web and A
 starts again with the arguments on Linux and Windows; an Android app and a page only exit. With `-server` the UCC takes
 over instead: `./ucc-bin server <url>` on Linux (in an `xterm` when one is installed), `ucc.exe server <url>` on
 Windows; on the web it is a fatal error, `Failed to launch process. Relaunch: <arguments>`. On a server's level the
-command is refused and logged: disconnect first.
+command is refused and logged, and after it too once a package that the server sent was loaded, until the game is closed.
 
 ## The log
 

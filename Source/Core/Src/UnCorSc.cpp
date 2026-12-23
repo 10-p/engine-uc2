@@ -4899,6 +4899,7 @@ void UObject::execSetPropertyText( FFrame& Stack, RESULT_DECL )
 	UProperty* Property=FindField<UProperty>( Class, *PropName );
 	if
 	(	(Property)
+	&&	!appKeptSetting( Property->GetOwnerClass()->GetPathName(), Property->GetName() )
 	&&	(Property->GetFlags() & RF_Public)
 	&&	!(Property->PropertyFlags & CPF_Const) )
 		Property->ImportText( *PropValue, (BYTE*)this + Property->Offset, PPF_Localized );

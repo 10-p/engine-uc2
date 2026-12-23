@@ -198,7 +198,7 @@ UBOOL ULoadSaveManager::EnsureDirectory(const FString & pathName)
 
 FString ULoadSaveManager::GetProfilePath(const FString & profileName) const
 {
-	return GetProfileRoot() + profileName + PATH_SEPARATOR;
+	return GetProfileRoot() + appScriptFilename(*profileName) + PATH_SEPARATOR;
 }
 
 // ============================================================================

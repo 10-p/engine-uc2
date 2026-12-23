@@ -33,7 +33,7 @@ void AFileLog::execOpenLog( FFrame& Stack, RESULT_DECL )
 	}
 
 	FName = appScriptFilename( *FName );
-	if( GIsNetClient )
+	if( appServerScripts() )
 		Ext = TEXT("");
 
 	FName += TEXT(".");

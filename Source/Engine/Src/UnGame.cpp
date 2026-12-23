@@ -4003,6 +4003,11 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 void UGameEngine::SaveGame( INT Position )
 {
 	guard(UGameEngine::SaveGame);
+	if( GIsNetClient || (appServerScripts() && (CastChecked<UPackage>(GLevel->GetOuter())->PackageFlags & PKG_Unsecure)) )
+	{
+		debugf( NAME_Warning, TEXT("SaveGame: a server's level is not saved") );
+		return;
+	}
 
 	TCHAR Filename[256];
 	GFileManager->MakeDirectory( *GSys->SavePath, 0 );

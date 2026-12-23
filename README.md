@@ -130,9 +130,11 @@ tracked. The repository holds no UnrealScript either, only our changes to the sc
   platform (`WITH_LEVEL_PURGE_ON_UNLOAD`; the unloading of the Xbox texture files stays the Xbox's), so a map loaded
   again (RESTART MATCH, `?Restart`) never replaces the objects of a live copy of itself.
 - **Network input**: packets, control texts, downloaded packages and server-browser replies are checked before use, and
-  bad data drops the packet or its connection. On a server's level scripts cannot start programs (`RELAUNCH`,
-  addresses other than http and https) or choose the folder of a log or a demo. New connections from one address are
-  limited by `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (5; below 0 no limit).
+  bad data drops the packet or its connection. On a server's level, and once a package that a server sent is loaded
+  until the game ends, scripts cannot start programs (`RELAUNCH`, addresses other than http and https) or run
+  commandlets, choose the folder of a file they write, move a cached package or change the System's settings and the
+  sound driver's `WaveFile`, and a server's level is not saved. New connections from one address are limited by
+  `[IpDrv.TcpNetDriver] MaxConnPerIPPerMinute` (5; below 0 no limit).
 - **Portable platform layer**: Core's Unix layer (Linux, MinGW, Emscripten) with UC2's platform contract.
 - **Player log**: status lines, warnings, errors and console-command answers; the port's diagnostic and repeated lines
   (AutoFOV, dynamic gamma, resize and framebuffer, GL capabilities and programs, movies, network statistics, audio
