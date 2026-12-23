@@ -22,6 +22,11 @@
 #ifndef GL_TEXTURE_ASTC_DECODE_PRECISION_EXT
 #define GL_TEXTURE_ASTC_DECODE_PRECISION_EXT 0x8F69
 #endif
+#ifndef GL_SYNC_GPU_COMMANDS_COMPLETE
+#define GL_SYNC_GPU_COMMANDS_COMPLETE 0x9117
+#define GL_SYNC_STATUS 0x9114
+#define GL_SIGNALED 0x9119
+#endif
 #ifndef GL_RGB565
 #define GL_RGB565 0x8D62
 #endif
@@ -45,12 +50,14 @@
 	F(void,DeleteBuffers,(GLsizei,const GLuint*)) \
 	F(void,DeleteProgram,(GLuint)) \
 	F(void,DeleteShader,(GLuint)) \
+	F(void,DeleteSync,(void*)) \
 	F(void,Disable,(GLenum)) \
 	F(void,DisableVertexAttribArray,(GLuint)) \
 	F(void,DrawArrays,(GLenum,GLint,GLsizei)) \
 	F(void,DrawElements,(GLenum,GLsizei,GLenum,const GLvoid*)) \
 	F(void,Enable,(GLenum)) \
 	F(void,EnableVertexAttribArray,(GLuint)) \
+	F(void*,FenceSync,(GLenum,GLbitfield)) \
 	F(void,GenVertexArrays,(GLsizei,GLuint*)) \
 	F(GLint,GetAttribLocation,(GLuint,const GLchar*)) \
 	F(void,GetFramebufferAttachmentParameteriv,(GLenum,GLenum,GLenum,GLint*)) \
@@ -61,6 +68,7 @@
 	F(void,GetShaderiv,(GLuint,GLenum,GLint*)) \
 	F(const GLubyte*,GetString,(GLenum)) \
 	F(const GLubyte*,GetStringi,(GLenum,GLuint)) \
+	F(void,GetSynciv,(void*,GLenum,GLsizei,GLsizei*,GLint*)) \
 	F(GLint,GetUniformLocation,(GLuint,const GLchar*)) \
 	F(void,LinkProgram,(GLuint)) \
 	F(void,PixelStorei,(GLenum,GLint)) \
@@ -169,6 +177,7 @@ struct FProgram
 	std::map<std::string,GLuint> Bound;		// glBindAttribLocation
 	bool					Linked,			// its link is asked for: the context's starts at once or when its turn comes
 							Issued, Ready, Failed;
+	void*					Fence;			// behind its link, without KHR_parallel_shader_compile
 	int						PollFrame;		// the last frame that asked whether it is ready
 	std::vector<FUniform>	Uniforms;
 	GLint					Builtins[B_MAX];
@@ -182,7 +191,7 @@ static struct FState
 	FGL4GetProc		GetProc;
 	FGL4Log			Log;
 	FGL4Clock		Clock;
-	bool			IsES, Background, Started, ASTCPrecision;
+	bool			IsES, Parallel, Started, ASTCPrecision;		// Parallel: KHR_parallel_shader_compile
 	GLenum			TranscodeFormat;	// what DXT textures are transcoded to without S3TC (GL4Transcode.h), or 0
 	std::string		Version, Extensions;
 	FGL4CompatStats	Stats;
@@ -194,6 +203,7 @@ static struct FState
 	std::vector<FProgram*>		Pending;	// linking in the background, in the order they were asked for
 	int				Frame;
 	double			FrameStart,
+					HoldUntil,		// until then every draw waits for its program
 					FrameTake;		// what taking ready programs has cost the frame, in seconds
 	GLuint			FixedVertex;	// the fixed-function vertex stage
 	GLuint			UsedProgram, MainFramebuffer, DrawFramebuffer;
@@ -586,7 +596,7 @@ static void APIENTRY ShaderSource( GLuint Name, GLsizei Count, const GLchar* con
 
 static void APIENTRY GetShaderiv( GLuint Name, GLenum What, GLint* Value )
 {
-	if( What == GL_COMPILE_STATUS && S.Started && S.Background )
+	if( What == GL_COMPILE_STATUS && S.Started )
 		*Value = GL_TRUE;	// an error shows when the program is linked
 	else
 		GL.GetShaderiv( Name, What, Value );
@@ -666,11 +676,18 @@ static void AddUniforms( FProgram* P, const std::string& Source )
 static void Issue( FProgram* P )
 {
 	GL.LinkProgram( P->Name );
+	// It signals once the commands ahead of it have run, the link's with them.
+	if( !S.Parallel )
+		P->Fence = GL.FenceSync( GL_SYNC_GPU_COMMANDS_COMPLETE, 0 );
 	P->Issued = true;
 }
 
+// Takes the program out of those that link.
 static void Forget( FProgram* P )
 {
+	if( P->Fence )
+		GL.DeleteSync( P->Fence );
+	P->Fence = NULL;
 	for( size_t i=0; i<S.Pending.size(); i++ )
 		if( S.Pending[i] == P )
 		{
@@ -699,10 +716,14 @@ static void APIENTRY LinkProgram( GLuint Program )
 	P->Issued	= P->Ready = P->Failed = false;
 	S.Stats.Programs++;
 	Forget( P );
-	// A browser links programs in the queue that also draws: one at a time keeps it short.
+	// A browser links programs in the queue that also draws, and a driver may link on the frame's own thread: one at a
+	// time keeps it short.
 #ifdef __EMSCRIPTEN__
-	if( !S.Background || S.Pending.empty() )
+	const bool AtOnce = false;
+#else
+	const bool AtOnce = S.Parallel;
 #endif
+	if( AtOnce || S.Pending.empty() )
 		Issue( P );
 	S.Pending.push_back( P );
 }
@@ -714,7 +735,7 @@ static bool MakeReady( FProgram* P, bool Wait )
 		return true;
 	if( P->Failed || !P->Linked )
 		return false;
-	if( !Wait && S.Background )
+	if( !Wait )
 	{
 		// Asking is a round trip to the driver, and taking a ready program is work there: a frame asks once for each,
 		// and takes no more when that has cost it this long.
@@ -722,8 +743,14 @@ static bool MakeReady( FProgram* P, bool Wait )
 		if( !P->Issued || P->PollFrame == S.Frame || S.FrameTake > TakeBudget )
 			return false;
 		P->PollFrame = S.Frame;
-		GLint Done = 0;
-		GL.GetProgramiv( P->Name, GL_COMPLETION_STATUS_KHR, &Done );
+		GLint Done = 1;
+		if( S.Parallel )
+			GL.GetProgramiv( P->Name, GL_COMPLETION_STATUS_KHR, &Done );
+		else if( P->Fence )
+		{
+			GL.GetSynciv( P->Fence, GL_SYNC_STATUS, 1, NULL, &Done );
+			Done = Done == GL_SIGNALED;
+		}
 		if( !Done )
 			return false;
 	}
@@ -787,7 +814,7 @@ static void APIENTRY GetProgramiv( GLuint Program, GLenum What, GLint* Value )
 {
 	FProgram* P = Find( Program );
 	if( What == GL_LINK_STATUS && P )
-		*Value = (S.Started && S.Background) || MakeReady( P, true ) ? GL_TRUE : GL_FALSE;
+		*Value = S.Started || MakeReady( P, true ) ? GL_TRUE : GL_FALSE;
 	else
 		GL.GetProgramiv( Program, What, Value );
 }
@@ -1236,15 +1263,17 @@ static void ApplyArrays( FProgram* P )
 	}
 }
 
+// A frame this long is a level load. It waits for all it draws, and so do the frames of the time after it: the level
+// appears whole.
+static const double PauseTime = 0.5, HoldTime = 1.0;
+
 // Everything the draw needs; false when it is left out.
 static bool Prepare()
 {
 	FProgram* P = S.Current ? S.Current : S.Default;
 	if( !P->Ready )
 	{
-		// A frame after a long pause, a level load, waits for all it draws: the loading picture is still shown.
-		const double PauseTime = 0.5;
-		const bool MayLeaveOut = S.Background && S.Clock() - S.FrameStart < PauseTime && S.DrawFramebuffer == S.MainFramebuffer && S.MainFramebuffer;
+		const bool MayLeaveOut = S.Clock() > S.HoldUntil && S.Clock() - S.FrameStart < PauseTime && S.DrawFramebuffer == S.MainFramebuffer && S.MainFramebuffer;
 		if( !MakeReady( P, false ) )
 		{
 			if( P->Failed )
@@ -1507,8 +1536,8 @@ bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock )
 	S.ASTCPrecision = S.TranscodeFormat == GL4_ASTC_4x4 && HAS( "GL_EXT_texture_compression_astc_decode_mode" );
 	if( (HasS3TC || S.TranscodeFormat) && !HAS( "GL_EXT_texture_compression_s3tc" ) )
 		S.Extensions += "GL_EXT_texture_compression_s3tc ";
-	S.Background = HAS( "GL_KHR_parallel_shader_compile" ) || HAS( "GL_ARB_parallel_shader_compile" );
-	if( S.Background && GL.MaxShaderCompilerThreads )
+	S.Parallel = HAS( "GL_KHR_parallel_shader_compile" ) || HAS( "GL_ARB_parallel_shader_compile" );
+	if( S.Parallel && GL.MaxShaderCompilerThreads )
 		GL.MaxShaderCompilerThreads( 0xffffffff );
 
 	// OpenGL ES encodes what is written to an sRGB window unless told not to; the picture is encoded already.
@@ -1584,7 +1613,7 @@ bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock )
 	S.Default = Find( Program );
 	if( !MakeReady( S.Default, true ) )
 		return false;
-	Logf( "UC2GL4Drv: %s, programs link %s, DXT textures %s", S.IsES ? "GLSL ES 3.00" : "GLSL 4.10", S.Background ? "in the background" : "when they are first used",
+	Logf( "UC2GL4Drv: %s, programs link %s, DXT textures %s", S.IsES ? "GLSL ES 3.00" : "GLSL 4.10", S.Parallel ? "in parallel" : "one at a time",
 		HasS3TC ? "go to the GPU as they are" : S.TranscodeFormat == GL4_ASTC_4x4 ? "are transcoded to ASTC 4x4" : S.TranscodeFormat ? "are transcoded to ETC2" : "are decompressed" );
 	return true;
 }
@@ -1614,7 +1643,10 @@ void GL4CompatMainFramebuffer( unsigned int Framebuffer )
 
 void GL4CompatEndFrame()
 {
-	S.FrameStart	= S.Clock();
+	const double Now = S.Clock();
+	if( Now - S.FrameStart >= PauseTime )
+		S.HoldUntil = Now + HoldTime;
+	S.FrameStart	= Now;
 	S.FrameTake		= 0.0;
 	S.Frame++;
 	// Programs no draw asks for yet are taken too, in their turn.

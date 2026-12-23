@@ -8,10 +8,10 @@
 	uniforms and attributes; GLSL 1.20 sources are translated; a fragment program
 	without a vertex shader gets one that does the fixed-function vertex stage.
 
-	Programs link in the background where the context can tell when one is done
-	(KHR_parallel_shader_compile). A draw into the main framebuffer, which is
+	Programs link in the background: KHR_parallel_shader_compile tells when one is
+	done, or a fence behind the link. A draw into the main framebuffer, which is
 	drawn again whole every frame, is left out until its program is ready; any
-	other draw waits for it, and so does every draw of the first frame after a
+	other draw waits for it, and so does every draw of the first second after a
 	level load.
 =============================================================================*/
 
