@@ -921,7 +921,7 @@ static const FRenderSwitch GRenderSwitches[] =
 {
 	{ TEXT("NULLRENDERER"), TEXT("Engine.NullRenderDevice"),			1 },
 	// (Before OPENGL: ParseParam takes a switch that only begins with the name.)
-	{ TEXT("OPENGL4"),      TEXT("UC2GL4Drv.UC2GL4RenderDevice"),		1 },	// UC2GLDrv on OpenGL 4.1 core, OpenGL ES 3.0 or WebGL 2
+	{ TEXT("OPENGL4RENDERER"), TEXT("UC2GL4Drv.UC2GL4RenderDevice"),	1 },	// UC2GLDrv on OpenGL 4.1 core, OpenGL ES 3.0 or WebGL 2
 	{ TEXT("OPENGL"),       TEXT("UC2GLDrv.UC2GLRenderDevice"),			UC2_DESKTOP_GL_RUNS },
 	{ TEXT("GL4ES"),        TEXT("UC2GL4ESDrv.UC2GL4ESRenderDevice"),	1 },	// The same driver on OpenGL ES through GL4ES
 };
