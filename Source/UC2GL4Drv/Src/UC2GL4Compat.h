@@ -35,7 +35,7 @@ typedef void (*FGL4Log)( const char* Text );
 typedef double (*FGL4Clock)();
 
 // Starts on the current context; 0 (and what is missing in the log) when it is not one of the three.
-bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock, bool WaitForPrograms );
+bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock );
 
 // The function the driver calls by this OpenGL name: the layer's own or the context's.
 void* GL4CompatGetProc( const char* Name );

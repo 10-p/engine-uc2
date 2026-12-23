@@ -11,10 +11,16 @@ endif()
 
 project(UC2GL4Drv CXX)
 
-add_library(${PROJECT_NAME} ${LIB_TYPE} Src/UC2GL4Drv.cpp Src/UC2GL4Compat.cpp)
+add_library(${PROJECT_NAME} ${LIB_TYPE} Src/UC2GL4Drv.cpp Src/UC2GL4Compat.cpp Src/GL4Transcode.cpp)
 
 target_include_directories(${PROJECT_NAME} PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/Inc PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/Src)
 
 target_compile_definitions(${PROJECT_NAME} PRIVATE GPackage=GUC2GL4DrvPackage ThisPackage=UC2GL4Drv)
 
 target_link_libraries(${PROJECT_NAME} PUBLIC UC2GLDrv Engine PRIVATE SDL2::SDL2-static)
+
+# The ASTC and ETC2 encoders of a GPU without S3TC: gl4es's build makes the library, nothing else of gl4es is used.
+if(TARGET texencoders)
+  target_link_libraries(${PROJECT_NAME} PRIVATE texencoders)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE GL4_TEXENCODERS)
+endif()

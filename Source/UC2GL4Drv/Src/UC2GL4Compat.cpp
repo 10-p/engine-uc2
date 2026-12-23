@@ -5,6 +5,7 @@
 
 #include "UC2GLBinding.h"
 #include "UC2GL4Compat.h"
+#include "GL4Transcode.h"
 
 #include <math.h>
 #include <stdarg.h>
@@ -17,6 +18,9 @@
 
 #ifndef GL_COMPLETION_STATUS_KHR
 #define GL_COMPLETION_STATUS_KHR 0x91B1
+#endif
+#ifndef GL_TEXTURE_ASTC_DECODE_PRECISION_EXT
+#define GL_TEXTURE_ASTC_DECODE_PRECISION_EXT 0x8F69
 #endif
 #ifndef GL_RGB565
 #define GL_RGB565 0x8D62
@@ -35,6 +39,7 @@
 	F(void,BindVertexArray,(GLuint)) \
 	F(void,ClearDepthf,(GLfloat)) \
 	F(void,CompileShader,(GLuint)) \
+	F(void,CompressedTexImage2D,(GLenum,GLint,GLenum,GLsizei,GLsizei,GLint,GLsizei,const GLvoid*)) \
 	F(GLuint,CreateProgram,(void)) \
 	F(GLuint,CreateShader,(GLenum)) \
 	F(void,DeleteBuffers,(GLsizei,const GLuint*)) \
@@ -177,7 +182,8 @@ static struct FState
 	FGL4GetProc		GetProc;
 	FGL4Log			Log;
 	FGL4Clock		Clock;
-	bool			IsES, HasS3TC, Background, Wait, Started;
+	bool			IsES, Background, Started, ASTCPrecision;
+	GLenum			TranscodeFormat;	// what DXT textures are transcoded to without S3TC (GL4Transcode.h), or 0
 	std::string		Version, Extensions;
 	FGL4CompatStats	Stats;
 
@@ -210,7 +216,7 @@ static struct FState
 	bool			AppliedValid[ATTRIBS];
 	GLuint			ArrayBuffer, AppliedBuffer;
 	GLint			UnpackAlignment;
-	std::vector<unsigned char> Scratch;
+	std::vector<unsigned char> Scratch, Transcoded;
 } S;
 
 static void Logf( const char* Format, ... )
@@ -1238,7 +1244,7 @@ static bool Prepare()
 	{
 		// A frame after a long pause, a level load, waits for all it draws: the loading picture is still shown.
 		const double PauseTime = 0.5;
-		const bool MayLeaveOut = S.Background && !S.Wait && S.Clock() - S.FrameStart < PauseTime && S.DrawFramebuffer == S.MainFramebuffer && S.MainFramebuffer;
+		const bool MayLeaveOut = S.Background && S.Clock() - S.FrameStart < PauseTime && S.DrawFramebuffer == S.MainFramebuffer && S.MainFramebuffer;
 		if( !MakeReady( P, false ) )
 		{
 			if( P->Failed )
@@ -1359,6 +1365,27 @@ static void APIENTRY TexSubImage2D( GLenum Target, GLint Level, GLint X, GLint Y
 	GL.TexSubImage2D( Target, Level, X, Y, Width, Height, Format, Type, Data );
 }
 
+static void APIENTRY CompressedTexImage2D( GLenum Target, GLint Level, GLenum Internal, GLsizei Width, GLsizei Height, GLint Border, GLsizei Size, const GLvoid* Data )
+{
+	const int DXT = Internal == GL_COMPRESSED_RGBA_S3TC_DXT1_EXT ? 1 : Internal == GL_COMPRESSED_RGBA_S3TC_DXT3_EXT ? 3 : Internal == GL_COMPRESSED_RGBA_S3TC_DXT5_EXT ? 5 : 0;
+	if( S.TranscodeFormat && DXT )
+	{
+		Internal	= S.TranscodeFormat;
+		Size		= GL4TranscodeSize( Width, Height );
+		S.Transcoded.resize( Size );
+		if( !GL4TranscodeDXT( Data, DXT, Width, Height, Internal, &S.Transcoded[0] ) )
+		{
+			Logf( "UC2GL4Drv: a %ix%i texture could not be transcoded", Width, Height );
+			memset( &S.Transcoded[0], 0, Size );
+		}
+		Data = &S.Transcoded[0];
+		// DXT data has no more than eight bits a channel; the GPU samples ASTC faster at that than at its own sixteen.
+		if( S.ASTCPrecision && Level == 0 )
+			GL.TexParameteri( Target == GL_TEXTURE_2D ? GL_TEXTURE_2D : GL_TEXTURE_CUBE_MAP, GL_TEXTURE_ASTC_DECODE_PRECISION_EXT, GL_RGBA8 );
+	}
+	GL.CompressedTexImage2D( Target, Level, Internal, Width, Height, Border, Size, Data );
+}
+
 static void APIENTRY TexParameteri( GLenum Target, GLenum What, GLint Value )
 {
 	if( What == GL_GENERATE_MIPMAP || What == GL_DEPTH_TEXTURE_MODE || (S.IsES && What == GL_TEXTURE_LOD_BIAS) )
@@ -1418,7 +1445,7 @@ static void APIENTRY GetIntegerv( GLenum What, GLint* Value )
 	Start.
 -----------------------------------------------------------------------------*/
 
-bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock, bool WaitForPrograms )
+bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock )
 {
 	for( std::map<GLuint,FProgram*>::iterator It=S.Programs.begin(); It!=S.Programs.end(); ++It )
 		delete It->second;
@@ -1426,7 +1453,6 @@ bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock, bool Wait
 	S.GetProc	= GetProc;
 	S.Log		= Log;
 	S.Clock		= Clock;
-	S.Wait		= WaitForPrograms;
 	S.Frame		= 1;
 	S.FrameStart= Clock();
 
@@ -1468,8 +1494,18 @@ bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock, bool Wait
 	// Every pass has its program, so the driver has each operation of the texture environment.
 	S.Extensions += "GL_ATI_texture_env_combine3 ";
 	#define HAS(Name) (S.Extensions.find( Name " " ) != std::string::npos)
-	// (WebGL and ANGLE have names of their own.)
-	if( !HAS( "GL_EXT_texture_compression_s3tc" ) && (HAS( "GL_WEBGL_compressed_texture_s3tc" ) || (HAS( "GL_ANGLE_texture_compression_dxt3" ) && HAS( "GL_ANGLE_texture_compression_dxt5" ))) )
+	// The driver has S3TC when its DXT textures can stay compressed: as they are or transcoded. (WebGL and ANGLE have
+	// names of their own; OpenGL ES 3.0 has ETC2, but WebGL 2 only by its extension.)
+	const bool HasS3TC = HAS( "GL_EXT_texture_compression_s3tc" ) || HAS( "GL_WEBGL_compressed_texture_s3tc" )
+		|| (HAS( "GL_ANGLE_texture_compression_dxt3" ) && HAS( "GL_ANGLE_texture_compression_dxt5" ));
+#ifdef __EMSCRIPTEN__
+	const bool HasETC2 = HAS( "GL_WEBGL_compressed_texture_etc" );
+#else
+	const bool HasETC2 = S.IsES;
+#endif
+	S.TranscodeFormat = HasS3TC ? 0 : GL4TranscodeFormat( HAS( "GL_KHR_texture_compression_astc_ldr" ) || HAS( "GL_WEBGL_compressed_texture_astc" ), HasETC2 );
+	S.ASTCPrecision = S.TranscodeFormat == GL4_ASTC_4x4 && HAS( "GL_EXT_texture_compression_astc_decode_mode" );
+	if( (HasS3TC || S.TranscodeFormat) && !HAS( "GL_EXT_texture_compression_s3tc" ) )
 		S.Extensions += "GL_EXT_texture_compression_s3tc ";
 	S.Background = HAS( "GL_KHR_parallel_shader_compile" ) || HAS( "GL_ARB_parallel_shader_compile" );
 	if( S.Background && GL.MaxShaderCompilerThreads )
@@ -1548,14 +1584,15 @@ bool GL4CompatInit( FGL4GetProc GetProc, FGL4Log Log, FGL4Clock Clock, bool Wait
 	S.Default = Find( Program );
 	if( !MakeReady( S.Default, true ) )
 		return false;
-	Logf( "UC2GL4Drv: %s, programs link %s", S.IsES ? "GLSL ES 3.00" : "GLSL 4.10", S.Background ? "in the background" : "when they are first used" );
+	Logf( "UC2GL4Drv: %s, programs link %s, DXT textures %s", S.IsES ? "GLSL ES 3.00" : "GLSL 4.10", S.Background ? "in the background" : "when they are first used",
+		HasS3TC ? "go to the GPU as they are" : S.TranscodeFormat == GL4_ASTC_4x4 ? "are transcoded to ASTC 4x4" : S.TranscodeFormat ? "are transcoded to ETC2" : "are decompressed" );
 	return true;
 }
 
 void* GL4CompatGetProc( const char* Name )
 {
 	#define OWN(Function) if( !strcmp( Name, "gl" #Function ) ) return (void*)&Function;
-	OWN(ActiveTexture) OWN(AlphaFunc) OWN(AttachShader) OWN(BindAttribLocation) OWN(BindBuffer) OWN(BindFramebuffer) OWN(ClearDepth)
+	OWN(ActiveTexture) OWN(AlphaFunc) OWN(AttachShader) OWN(BindAttribLocation) OWN(BindBuffer) OWN(BindFramebuffer) OWN(ClearDepth) OWN(CompressedTexImage2D)
 	OWN(ClientActiveTexture) OWN(Color4f) OWN(ColorMaterial) OWN(ColorPointer) OWN(CreateProgram) OWN(CreateShader) OWN(DeleteBuffers)
 	OWN(DeleteProgram) OWN(DeleteShader) OWN(Disable) OWN(DisableClientState) OWN(DisableVertexAttribArray) OWN(DrawArrays) OWN(DrawElements)
 	OWN(DrawRangeElements) OWN(Enable) OWN(EnableClientState) OWN(EnableVertexAttribArray) OWN(Fogf) OWN(Fogfv) OWN(Fogi) OWN(GetIntegerv)

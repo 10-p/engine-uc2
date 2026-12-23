@@ -249,7 +249,7 @@ void FOpenGLTexture::UploadMip( GLenum Target, FTexture* Texture, ETextureFormat
 
 		if( RenDev->SUPPORTS_GL_EXT_texture_compression_s3tc )
 		{
-			// (GLES: gl4es hands the image to the hardware as it is, transcoded to ASTC or ETC2, or decoded.)
+			// (GLES: the hardware gets the image as it is or transcoded to ASTC or ETC2, by gl4es or by UC2GL4Drv.)
 			BYTE* Data = new BYTE[Size];
 			appMemzero( Data, Size );
 			if( Texture )

@@ -258,8 +258,7 @@ static double GL4Clock()
 
 UBOOL UUC2GL4RenderDevice::BindingInit()
 {
-	// -WAITFORSHADERS: no draw is left out, for pictures that are compared.
-	return GL4CompatInit( GL4GetProc, GL4Log, GL4Clock, ParseParam( appCmdLine(), TEXT("WAITFORSHADERS") ) != 0 );
+	return GL4CompatInit( GL4GetProc, GL4Log, GL4Clock );
 }
 
 void* UUC2GL4RenderDevice::BindingGetProcAddress( const char* Name )

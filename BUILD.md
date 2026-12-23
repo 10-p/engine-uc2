@@ -263,7 +263,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 - Engine textures are uploaded through gl4es, DXT ones compressed (`glCompressedTexImage2D`): gl4es hands them to the
   GPU as they are where it has S3TC, else transcodes them at upload to ASTC 4x4 (decoded at 8-bit precision where the
   GPU offers it) or ETC2, else decodes them to RGBA8, and derives the mip levels below the engine's last one. The log
-  says which (`UC2GL4ESDrv: DXT ...`).
+  says which (`UC2GL4ESDrv: DXT ...`). With `-OPENGL4RENDERER`, UC2GL4Drv transcodes them itself in the same order
+  (`Source/UC2GL4Drv/Src/GL4Transcode.cpp`, with the encoders of gl4es's `texencoders` library; the log:
+  `UC2GL4Drv: ... DXT textures ...`).
 - The engine is built `RelWithDebInfo` in every Gradle variant, without the script patches
   (`-DUE_SCRIPT_PATCHES=OFF`): the game runs the game folder's packages. A native host build's
   `build-native/Scripts/System/*.u` copied into the game folder's `System/` gives it the patched ones.

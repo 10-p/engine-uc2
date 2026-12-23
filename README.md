@@ -22,9 +22,9 @@ tracked. The repository holds no UnrealScript either, only our changes to the sc
 - **SDL2 client** (`SDL2Drv`) in place of WinDrv: windows, keyboard, mouse, text input and game pads.
 - **OpenGL renderer** (`UC2GLDrv`): Epic's D3DDrv carried onto OpenGL 2 with framebuffer objects, the Xbox pixel
   shaders translated to GLSL, gamma in a present pass, multisampling.
-- **Native OpenGL 4.1 / OpenGL ES 3.0 / WebGL 2 binding** (`UC2GL4Drv`, `-OPENGL4`): the same driver without GL4ES. A
-  small layer keeps the matrices, lights, fog, alpha test and vertex arrays the driver still sets, translates its GLSL
-  and links programs in the background.
+- **Native OpenGL 4.1 / OpenGL ES 3.0 / WebGL 2 binding** (`UC2GL4Drv`, `-OPENGL4RENDERER`): the same driver without GL4ES. A
+  small layer keeps the matrices, lights, fog, alpha test and vertex arrays the driver still sets, translates its GLSL,
+  links programs in the background and transcodes DXT textures to ASTC or ETC2 for a GPU without S3TC.
 - **GL4ES renderer** (`UC2GL4ESDrv`): the same driver on OpenGL ES 3 / WebGL 2 (natively ES 2 as the fallback)
   through gl4es; the web renderer, and the `-GL4ES` device on Linux. gl4es builds a new fixed-function program in the
   background; meanwhile a draw into the main framebuffer that needs it is made with the last ready program of its
