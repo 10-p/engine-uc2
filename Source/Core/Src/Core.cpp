@@ -126,7 +126,7 @@ class CORE_API FThrowOut : public FOutputDevice
 public:
 	void Serialize( const TCHAR* V, EName Event )
 	{
-		throw( V );
+		appThrowf( TEXT("%s"), V );	// The text can be in the caller's frame.
 	}
 } ThrowOut;
 
