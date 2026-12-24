@@ -646,6 +646,7 @@ int main( int argc, char* argv[] )
 					if( Class )
 					{
 						UCommandlet* Default = (UCommandlet*)Class->GetDefaultObject();
+						Default->LoadLocalized();	// (the texts are in the localization files)
 						new(Items)FString( FString(TEXT("   ucc ")) + RightPad(Default->HelpCmd,21) + TEXT(" ") + Default->HelpOneLiner );
 					}
 				}
@@ -688,6 +689,7 @@ int main( int argc, char* argv[] )
 				UCommandlet* Default = (UCommandlet*)Class->GetDefaultObject();
 				if( Help )
 				{
+					Default->LoadLocalized();
 					// Get help on it.
 					if( Default->HelpUsage!=TEXT("") )
 					{
@@ -757,6 +759,7 @@ int main( int argc, char* argv[] )
 			{
 				ShowBanner( Warn );
 				Warn.Logf( TEXT("Commandlet %s not found"), *Token );
+				ErrorLevel = 1;
 			}
 		}
 		appPreExit();
