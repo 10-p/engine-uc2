@@ -12,9 +12,6 @@ Revision history:
 
 #include "CorePrivate.h"
 
-// The last None-context zero-fill, where it wrote and how many bytes.
-static BYTE* GNullContextResult = NULL;
-static INT   GNullContextSize   = 0;
 #include "UnColor.h" //scion bcl -- need FColor to define ColorLerp
 
 #ifndef _XBOX
@@ -497,6 +494,31 @@ void UObject::execUndefined( FFrame& Stack, RESULT_DECL  )
 	unguardexecSlow;
 }
 
+//////////////////////////
+// Reading through None //
+//////////////////////////
+
+// The context clears a result read through None by its size in the 32-bit game (0, for text and dynamic arrays, leaves it
+// as it is). Where a reference is wider, it leaves the address in GNoneResult; an assignment (execLet) and an optional
+// parameter with a default (P_GET_OBJECT_OPTX) know the type (a case holds a reference), clear the rest and take the address back.
+
+#if PLATFORM_64BITS
+static void ClearResult( UProperty* Property, void* Result )
+{
+	// (A dynamic array stands for one of its elements here.)
+	UArrayProperty* Array = Cast<UArrayProperty>( Property );
+	if( Array )
+		Property = Array->Inner;
+	if( Property->PropertyFlags & CPF_NeedCtorLink )
+	{
+		TArray<BYTE> Zero;
+		Zero.AddZeroed( Property->ElementSize );
+		Property->CopySingleValue( Result, &Zero(0) );
+	}
+	else appMemzero( Result, Property->ElementSize );
+}
+#endif
+
 ///////////////
 // Variables //
 ///////////////
@@ -611,8 +633,9 @@ void UObject::execClassContext( FFrame& Stack, RESULT_DECL )
 		if( Result )
 		{
 			appMemzero( Result, bSize );
-			GNullContextResult = (BYTE*)Result;
-			GNullContextSize   = bSize;
+#if PLATFORM_64BITS
+			GNoneResult = bSize ? Result : NULL;
+#endif
 		}
 	}
 	unguardexec;
@@ -1016,6 +1039,7 @@ void UObject::execSwitch( FFrame& Stack, RESULT_DECL )
 	appMemzero( Buffer,       sizeof(FString) );
 	appMemzero( SwitchBuffer, sizeof(FString) );
 	Stack.Step( Stack.Object, SwitchBuffer );
+	GNoneResult = NULL;
 
 	// Check each case clause till we find a match.
 	for( ; ; )
@@ -1031,6 +1055,11 @@ void UObject::execSwitch( FFrame& Stack, RESULT_DECL )
 
 		// Get case expression.
 		Stack.Step( Stack.Object, Buffer );
+#if PLATFORM_64BITS
+		if( GNoneResult==Buffer )
+			appMemzero( Buffer, sizeof(UObject*) );
+		GNoneResult = NULL;
+#endif
 
 		// Compare.
 		// The compiled size is the 32-bit one (4 for an object); compare at least a pointer's width. Both
@@ -1147,6 +1176,7 @@ void UObject::execLet( FFrame& Stack, RESULT_DECL )
 	checkSlow(!IsA(UBoolProperty::StaticClass()));
 
 	// Get variable address.
+	static BYTE Crud[1024];//!!temp
 	GPropAddr = NULL;
 	Stack.Step( Stack.Object, NULL ); // Evaluate variable.
 	if( !GPropAddr )
@@ -1161,9 +1191,8 @@ void UObject::execLet( FFrame& Stack, RESULT_DECL )
 		{
 			Stack.Logf( NAME_ScriptWarning, TEXT("Attempt to assign variable through None") );
 		}
-		static BYTE Crud[1024];//!!temp
 		GPropAddr = Crud;
-		appMemzero( GPropAddr, sizeof(FString) );
+		appMemzero( Crud, sizeof(Crud) );
 	}
 	else if ( GPropObject && GProperty && (GProperty->PropertyFlags & CPF_Net) )
 		GPropObject->NetDirty(GProperty); //FIXME - use object property instead for performance
@@ -1185,19 +1214,24 @@ void UObject::execLet( FFrame& Stack, RESULT_DECL )
 				ArrayProp->Inner->DestroyValue((BYTE*)Array->GetData() + ArrayProp->Inner->ElementSize*i);
 			Array->Remove(NewSize, Array->Num()-NewSize, ArrayProp->Inner->ElementSize );
 		}
-	} else
+	}
+	else
 	{
-		// `X = None.Y` zero-fills X with the compiler's byte count, the value's size in the 32-bit packages
-		// (4 for any object, 32-bit struct sizes). Where X is bigger in memory (an 8-byte pointer, a struct
-		// holding one) the rest would keep its old bytes, the high half of the previous pointer. When the fill
-		// landed exactly on this variable and fell short, zero all of it.
-		UProperty* DestProperty = GProperty;
-		BYTE* Dest = GPropAddr;
-		GNullContextResult = NULL;
-		Stack.Step( Stack.Object, GPropAddr ); // Evaluate expression into variable.
-		if( GNullContextResult==Dest && DestProperty && GNullContextSize>0 && GNullContextSize<DestProperty->ElementSize )
-			appMemzero( Dest, DestProperty->ElementSize );
-		GNullContextResult = NULL;
+		// Evaluate expression into variable.
+#if PLATFORM_64BITS
+		BYTE* const Addr = GPropAddr;
+		UProperty* const Property = GProperty;
+		GNoneResult = NULL;
+		Stack.Step( Stack.Object, Addr );
+		if( GNoneResult )
+		{
+			if( GNoneResult==Addr && Addr!=Crud && Property )
+				ClearResult( Property, Addr );
+			GNoneResult = NULL;
+		}
+#else
+		Stack.Step( Stack.Object, GPropAddr );
+#endif
 	}
 	unguardexecSlow;
 }
@@ -1286,8 +1320,9 @@ void UObject::execContext( FFrame& Stack, RESULT_DECL )
 		if( Result )
 		{
 			appMemzero( Result, bSize );
-			GNullContextResult = (BYTE*)Result;
-			GNullContextSize   = bSize;
+#if PLATFORM_64BITS
+			GNoneResult = bSize ? Result : NULL;
+#endif
 		}
 	}
 	unguardexecSlow;

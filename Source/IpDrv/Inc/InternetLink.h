@@ -144,6 +144,9 @@ public:
 	static void ThrottleBandwidth( INT SendBudget, INT ReceiveBudget );
 };
 
+// Whether a status query from an address is answered.
+IPDRV_API UBOOL AllowStatusAnswer( DWORD Addr );
+
 /*-----------------------------------------------------------------------------
 	FUdpLink
 -----------------------------------------------------------------------------*/

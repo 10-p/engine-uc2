@@ -1385,6 +1385,9 @@ void AActor::PostNetReceive()
 {
 	guard(AActor::PostNetReceive);
 
+	if( Physics>=PHYS_MAX )
+		Physics = SavedPhysics;
+
 	Exchange ( Location,        SavedLocation  );
 	Exchange ( Rotation,        SavedRotation  );
 	Exchange ( RelativeLocation,        SavedRelativeLocation  );

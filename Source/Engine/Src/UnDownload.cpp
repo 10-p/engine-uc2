@@ -221,7 +221,7 @@ void UChannelDownload::Serialize( FArchive& Ar )
 UBOOL UChannelDownload::TrySkipFile()
 {
 	guard(UChannelDownload::TrySkipFile);
-	if( Ch && Super::TrySkipFile() )
+	if( Ch && !Ch->bClosing && Super::TrySkipFile() )
 	{
 		FOutBunch Bunch( Ch, 1 );
 		FString Cmd = TEXT("SKIP");
