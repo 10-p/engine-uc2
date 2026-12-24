@@ -922,9 +922,9 @@ void UObject::LoadConfig( UBOOL Propagate, UClass* Class, const TCHAR* InFilenam
 
 	TCHAR Filename[256];
 	//jg -- Copy this since the temporary one is getting stomped
-	appStrcpy(Filename,InFilename ? InFilename : *appScriptFilename(
+	appStrcpy(Filename,InFilename ? InFilename :
 		(PerObject && Outer!=GObjTransientPkg) ? GetOuter()->GetName() :
-		*GetClass()->ClassConfigName));
+		*GetClass()->ClassConfigName);
 
 #ifdef _DEBUG
 	if ( GSys )
