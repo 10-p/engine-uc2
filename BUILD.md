@@ -636,6 +636,7 @@ starts again with the arguments on Linux and Windows; an Android app and a page 
 over instead: `./ucc-bin server <url>` on Linux (in an `xterm` when one is installed), `ucc.exe server <url>` on
 Windows; on the web it is a fatal error, `Failed to launch process. Relaunch: <arguments>`. On a server's level the
 command is refused and logged, and after it too once a package that the server sent was loaded, until the game is closed.
+A key's binding or an alias never runs it.
 
 ## The log
 
