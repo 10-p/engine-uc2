@@ -498,9 +498,9 @@ void UObject::execUndefined( FFrame& Stack, RESULT_DECL  )
 // Reading through None //
 //////////////////////////
 
-// An expression read through None has an empty result. The context leaves its address in GNoneResult; an assignment
-// (execLet), an optional parameter with a default (P_GET_..._OPTX) and a case know the type, empty it and take the
-// address back.
+// The context clears a result read through None by its size in the 32-bit game (0, for text and dynamic arrays, leaves it
+// as it is). Where a reference is wider, it leaves the address in GNoneResult; an assignment (execLet) and an optional
+// parameter with a default (P_GET_OBJECT_OPTX) know the type, clear the rest and take the address back.
 
 static void ClearResult( UProperty* Property, void* Result )
 {
@@ -630,7 +630,9 @@ void UObject::execClassContext( FFrame& Stack, RESULT_DECL )
 		if( Result )
 		{
 			appMemzero( Result, bSize );
-			GNoneResult = Result;
+#if PLATFORM_64BITS
+			GNoneResult = bSize ? Result : NULL;
+#endif
 		}
 	}
 	unguardexec;
@@ -1054,11 +1056,7 @@ void UObject::execSwitch( FFrame& Stack, RESULT_DECL )
 		// Get case expression.
 		Stack.Step( Stack.Object, Buffer );
 		if( GNoneResult==Buffer )
-		{
-			if( bSize )
-				appMemzero( Buffer, sizeof(UObject*) );
-			else ((FString*)Buffer)->Empty();
-		}
+			appMemzero( Buffer, sizeof(UObject*) );
 		GNoneResult = NULL;
 
 		// Compare.
@@ -1315,7 +1313,9 @@ void UObject::execContext( FFrame& Stack, RESULT_DECL )
 		if( Result )
 		{
 			appMemzero( Result, bSize );
-			GNoneResult = Result;
+#if PLATFORM_64BITS
+			GNoneResult = bSize ? Result : NULL;
+#endif
 		}
 	}
 	unguardexecSlow;
