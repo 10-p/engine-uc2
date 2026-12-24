@@ -82,6 +82,9 @@ struct FKeyCommands
 CORE_API UBOOL appPackageOpened( const TCHAR* Filename );
 CORE_API UBOOL appIsFolderSetting( const TCHAR* Section, const TCHAR* Key );
 CORE_API UBOOL appKeptSetting( const TCHAR* Section, const TCHAR* Key );
+CORE_API UBOOL appIsGamePath( const TCHAR* Path );
+CORE_API UBOOL appRefusedPath( const TCHAR* Path );
+CORE_API UBOOL appIsRelaunchLine( const TCHAR* Cmd );
 CORE_API FString appScriptFilename( const TCHAR* InName );
 CORE_API void appSystemCmd( const TCHAR* Cmd, const TCHAR* Parms=NULL, FString* Error=NULL );
 CORE_API void* appCreateProc( const TCHAR* URL, const TCHAR* Parms );

@@ -1921,11 +1921,34 @@ CORE_API UBOOL appIsFolderSetting( const TCHAR* Section, const TCHAR* Key )
 }
 
 //
-// Whether a setting keeps its value: while a server's scripts may run, the ones that name folders and files.
+// Whether a setting is one of the server that this machine can run, or of its downloads. No key: any of the section.
+//
+static UBOOL IsServerSetting( const TCHAR* Section, const TCHAR* Key )
+{
+	static const TCHAR* Sections[] = { TEXT("Engine.AccessControl"), TEXT("IpDrv.HTTPDownload") };
+	static const TCHAR* Packages[] = { TEXT("UWeb.") };
+	static const TCHAR* Keys[]     = { TEXT("ServerActors"), TEXT("ServerPackages"), TEXT("AllowDownloads"), TEXT("DownloadManagers"), TEXT("MaxConnPerIPPerMinute"), TEXT("AccessControlClassName") };
+	INT i;
+	for( i=0; i<ARRAY_COUNT(Sections); i++ )
+		if( !appStricmp( Section, Sections[i] ) )
+			return 1;
+	for( i=0; i<ARRAY_COUNT(Packages); i++ )
+		if( !appStrnicmp( Section, Packages[i], appStrlen(Packages[i]) ) )
+			return 1;
+	for( i=0; i<ARRAY_COUNT(Keys); i++ )
+		if( !appStricmp( Key, Keys[i] ) )
+			return 1;
+	const INT Len = appStrlen(Section);
+	return !*Key && (!appStricmp( Section, TEXT("Engine.GameEngine") ) || (Len>9 && !appStricmp( Section+Len-9, TEXT("NetDriver") )));
+}
+
+//
+// Whether a setting keeps its value: while a server's scripts may run, the ones that name folders and files, and those
+// of a server of one's own.
 //
 CORE_API UBOOL appKeptSetting( const TCHAR* Section, const TCHAR* Key )
 {
-	if( !appServerScripts() || !appIsFolderSetting( Section, Key ) )
+	if( !appServerScripts() || !(appIsFolderSetting( Section, Key ) || IsServerSetting( Section, Key )) )
 		return 0;
 	static UBOOL Logged = 0;
 	if( !Logged )
@@ -1952,6 +1975,66 @@ CORE_API FString appScriptFilename( const TCHAR* InName )
 			Dots = 0;
 	}
 	return Dots ? FString(TEXT("_")) : Name;
+	unguard;
+}
+
+//
+// Whether a path, given from the System folder, stays in the game's folders.
+//
+CORE_API UBOOL appIsGamePath( const TCHAR* Path )
+{
+	INT Depth = 1;
+	if( *Path=='\\' || *Path=='/' )
+		return 0;
+	while( *Path )
+	{
+		INT Len = 0, Dots = 0;
+		for( ; *Path && *Path!='\\' && *Path!='/'; Path++, Len++ )
+		{
+			if( *Path==':' )
+				return 0;
+			if( *Path=='.' || *Path==' ' )
+				Dots++;
+		}
+		if( Len>1 && Dots==Len )
+		{
+			if( --Depth<0 )
+				return 0;
+		}
+		else if( Len>Dots )
+			Depth++;
+		while( *Path=='\\' || *Path=='/' )
+			Path++;
+	}
+	return 1;
+}
+
+//
+// Whether a console command does not take a file: one of a key or an alias, or on a server's level, only takes the game's.
+//
+CORE_API UBOOL appRefusedPath( const TCHAR* Path )
+{
+	return (GKeyCommands>0 || appServerScripts()) && !appIsGamePath( Path );
+}
+
+//
+// Whether the files that a command line for RELAUNCH names are in the game's folders.
+//
+CORE_API UBOOL appIsRelaunchLine( const TCHAR* Cmd )
+{
+	guard(appIsRelaunchLine);
+	static const TCHAR* Files[] = { TEXT("INI="), TEXT("USERINI="), TEXT("LOG="), TEXT("ABSLOG="), TEXT("EXEC="), TEXT("MOD=") };
+	for( INT i=0; i<ARRAY_COUNT(Files); i++ )
+		for( const TCHAR* Found=appStrfind(Cmd,Files[i]); Found; Found=appStrfind(Found+1,Files[i]) )
+		{
+			FString Name;
+			Parse( Found, Files[i], Name );
+			if( !appStricmp( Files[i], TEXT("MOD=") ) )
+				Name = FString(TEXT("..\\")) + Name;
+			if( !appIsGamePath( *Name ) )
+				return 0;
+		}
+	return 1;
 	unguard;
 }
 
