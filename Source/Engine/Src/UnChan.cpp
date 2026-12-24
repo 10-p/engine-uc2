@@ -1612,7 +1612,14 @@ void UActorChannel::ReplicateActor()
 		:	It->GetFName()==NAME_RemoteRole
 		?	ClassCache->GetFromField(Connection->Driver->RoleProperty)
 		:	ClassCache->GetFromField(It);
-		checkSlow(FieldCache);
+		if( !FieldCache )
+		{
+			// The other side has an older version of the package, without this property.
+			BYTE* Dest = RecentMap.Num() ? GetMapValueAddr(Offset - Index * It->ElementSize) : NULL;
+			if( Dest )
+				It->CopySingleValue( Dest + Index * It->ElementSize, (BYTE*)Actor + Offset );
+			continue;
+		}
 
 		// Send property name and optional array index.
 		FBitWriterMark Mark( Bunch );
