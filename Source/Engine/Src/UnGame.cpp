@@ -3948,8 +3948,9 @@ void UGameEngine::Tick( FLOAT DeltaSeconds )
 			{
 				SetProgress( LocalizeError(TEXT("ConnectionFailed"),TEXT("Engine")), *Error, 4.f );
 			}
-			else if( !GPendingLevel->LonePlayer )
+			else
 			{
+				// A map with bLonePlayer is joined like any other: it only asks for no coordination between players.
 				// Show connecting message, cause precaching to occur.
 				GLevel->GetLevelInfo()->LevelAction = LEVACT_Connecting;
 				GEntry->GetLevelInfo()->LevelAction = LEVACT_Connecting;
