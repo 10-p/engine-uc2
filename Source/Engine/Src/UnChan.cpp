@@ -1116,10 +1116,11 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 		checkSlow(Actor);
 		// Save current properties.
 		//debugf(TEXT("Rep %s: %i"),FieldCache->Field->GetFullName(),RepIndex);
-		UBOOL bHasFieldCache = (FieldCache != NULL);
 		// only call PreNetReceive() if we've received properties
 		// since the server doesn't receive properties anymore, we don't ever need to call PreNetReceive() on it
-		if (bHasFieldCache && Actor->Role != ROLE_Authority)
+		// Role may be one of the properties: the two notifications come as a pair whatever it becomes.
+		const UBOOL bNotify = FieldCache != NULL && Actor->Role != ROLE_Authority;
+		if (bNotify)
 		{
 			Actor->PreNetReceive();
 		}
@@ -1137,6 +1138,8 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			{
 				// Not an element of this property.
 				debugf( NAME_DevNet, TEXT("Received element %i of %s in %s"), Element, It->GetName(), Actor->GetFullName() );
+				if (bNotify)
+					Actor->PostNetReceive();
 				Bunch.SetInError();
 				return;
 			}
@@ -1235,16 +1238,16 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 
 		// Process important changed properties.
 		// since the server doesn't receive properties anymore, we don't ever need to call PostNetReceive() on it
+		if (bNotify)
+		{
+			Actor->PostNetReceive(); // WARNING: may destroy Actor (which closes channel and sets Actor to NULL)
+			if (!Actor)
+			{
+				return;
+			}
+		}
 		if (Actor->Role != ROLE_Authority)
 		{
-			if (bHasFieldCache)
-			{
-				Actor->PostNetReceive(); // WARNING: may destroy Actor (which closes channel and sets Actor to NULL)
-				if (!Actor)
-				{
-					return;
-				}
-			}
 			if (bJustSpawned)
 			{
 				bJustSpawned = 0;
