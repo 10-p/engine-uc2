@@ -699,11 +699,7 @@ UBOOL UViewport::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 	{
 		TCHAR Filename[1024];
 		if( ParseToken( Cmd, Filename, ARRAY_COUNT(Filename), 0 ) )
-		{
-			if( appRefusedPath( Filename ) )
-				Ar.Logf( TEXT("EXEC: refused, a file outside the game's folders") );
-			else ExecMacro( Filename, Ar );
-		}
+			ExecMacro( Filename, Ar );
 		return 1;
 	}
 	else if ( ParseCommand(&Cmd,TEXT("MENUTEST")) )
