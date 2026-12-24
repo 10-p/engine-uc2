@@ -759,7 +759,6 @@ int main( int argc, char* argv[] )
 			{
 				ShowBanner( Warn );
 				Warn.Logf( TEXT("Commandlet %s not found"), *Token );
-				ErrorLevel = 1;
 			}
 		}
 		appPreExit();
