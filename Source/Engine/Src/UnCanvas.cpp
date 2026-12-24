@@ -690,6 +690,11 @@ void UCanvas::WrapStringToArray( const TCHAR *Text, TArray<FString>* OutArray, F
 
 	if (MainFont == NULL)
 		MainFont = Font;
+	if (MainFont == NULL)
+	{
+		(*OutArray)(OutArray->AddZeroed()) = FString(Text);
+		return;
+	}
 
 
 //scion superville: Use WordWrap on XBOX
