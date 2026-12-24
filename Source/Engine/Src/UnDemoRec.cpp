@@ -228,13 +228,13 @@ UBOOL UDemoRecDriver::UpdateDemoTime( FLOAT* DeltaTime )
 				INT NewFrameNum;
 
 				*FileAr << NewDeltaTime << NewFrameNum;
-				if( !(NewDeltaTime>=0.f && NewDeltaTime<=100.f) )	// (a damaged file's)
+				if( !(NewDeltaTime>=0.f && NewDeltaTime<=100.f) )
 					NewDeltaTime = 0.f;
 				FileAr->Seek(FileAr->Tell() - sizeof(NewDeltaTime) - sizeof(NewFrameNum));
 
 				// If the real delta time is too small, sleep for the appropriate amount.
 				if( !NoFrameCap )
-					while(appSeconds() < LastFrameTime+Min<DOUBLE>( NewDeltaTime, 2.0 ));	// (nothing else runs meanwhile)
+					while(appSeconds() < LastFrameTime+Min<DOUBLE>( NewDeltaTime, 2.0 ));
 
 				// Lie to the game about the amount of time which has passed.
 				*DeltaTime = NewDeltaTime;
@@ -299,7 +299,7 @@ void UDemoRecDriver::TickDispatch( FLOAT DeltaTime )
 				else
 					ServerConnection->Actor->eventClientMessage( *FString::Printf(TEXT("Demo %s ended: %d frames in %lf seconds"), *DemoFilename, FrameNum-InitialFrameStart, Seconds ), NAME_None );//!!localize!!
 
-				if( Loop && Notify->NotifyGetLevel() )	// (without a level the demo ended before it began)
+				if( Loop && Notify->NotifyGetLevel() )
 					GetLevel()->Exec( *(FString(TEXT("DEMOPLAY "))+(*LoopURL.String())), *GLog );
 				return;
 			}

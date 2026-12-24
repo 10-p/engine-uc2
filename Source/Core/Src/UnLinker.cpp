@@ -958,7 +958,7 @@ UObject* ULinkerLoad::CreateExport( INT Index )
 			return NULL;
 		if( !LoadClass )
 		{
-			// Only a class has none in the file. The class of anything else is missing, which VerifyImport reported.
+			// Only a class has none in the file.
 			if( Export.ClassIndex!=0 )
 				return NULL;
 			LoadClass = UClass::StaticClass();

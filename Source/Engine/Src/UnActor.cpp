@@ -1385,7 +1385,6 @@ void AActor::PostNetReceive()
 {
 	guard(AActor::PostNetReceive);
 
-	// A physics mode that does not exist is not taken over.
 	if( Physics>=PHYS_MAX )
 		Physics = SavedPhysics;
 

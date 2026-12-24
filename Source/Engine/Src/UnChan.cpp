@@ -475,7 +475,7 @@ void UChannel::ReceivedRawBunch( FInBunch& Bunch )
 			NumInRec--;
 			UBOOL Deleted = ReceivedSequencedBunch( *Release );
 			if( Release->IsCriticalError() )
-				Bunch.SetInError();	// The connection looks at the bunch that came last.
+				Bunch.SetInError();
 			delete Release;
 			if( Deleted )
 				return;
@@ -1616,7 +1616,7 @@ void UActorChannel::ReplicateActor()
 		:	ClassCache->GetFromField(It);
 		if( !FieldCache )
 		{
-			// The other side has an older version of the package, without this property.
+			// A property of this side only.
 			BYTE* Dest = RecentMap.Num() ? GetMapValueAddr(Offset - Index * It->ElementSize) : NULL;
 			if( Dest )
 				It->CopySingleValue( Dest + Index * It->ElementSize, (BYTE*)Actor + Offset );
