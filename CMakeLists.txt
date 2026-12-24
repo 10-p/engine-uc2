@@ -432,7 +432,7 @@ set(UC2_PACKAGES
   Core Engine IpDrv UWeb UnrealGame UCElements UCGameplay GUI
   UC2ALAudio UC2Movie
   Editor UCC
-  SDL2Drv UC2GLDrv UC2GL4ESDrv WebRTCDrv SDLLaunch)
+  SDL2Drv UC2GLDrv UC2GL4ESDrv UC2GL4Drv WebRTCDrv SDLLaunch)
 # (UC2ALAudio and UC2Movie come before UCC, which links them for their check commandlets.)
 
 # Packages left out of the web build. UC2GLDrv is built everywhere (one driver source), its GL4ES binding

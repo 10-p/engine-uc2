@@ -263,7 +263,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
 - Engine textures are uploaded through gl4es, DXT ones compressed (`glCompressedTexImage2D`): gl4es hands them to the
   GPU as they are where it has S3TC, else transcodes them at upload to ASTC 4x4 (decoded at 8-bit precision where the
   GPU offers it) or ETC2, else decodes them to RGBA8, and derives the mip levels below the engine's last one. The log
-  says which (`UC2GL4ESDrv: DXT ...`).
+  says which (`UC2GL4ESDrv: DXT ...`). With `-OPENGL4RENDERER`, UC2GL4Drv transcodes them itself in the same order
+  (`Source/UC2GL4Drv/Src/GL4Transcode.cpp`, with the encoders of gl4es's `texencoders` library; the log:
+  `UC2GL4Drv: ... DXT textures ...`).
 - The engine is built `RelWithDebInfo` in every Gradle variant, without the script patches
   (`-DUE_SCRIPT_PATCHES=OFF`): the game runs the game folder's packages. A native host build's
   `build-native/Scripts/System/*.u` copied into the game folder's `System/` gives it the patched ones.
@@ -283,8 +285,9 @@ adb install -r app/build/outputs/apk/release/app-release.apk
   It also clears the internal copy, and copies its settings and saves (`System/Avaris.ini`, `System/User.ini`,
   `Save/`, `Saves/`) back to the chosen folder (or the shared one). Its resolution scale (a slider from 0.25 to 1 and a
   field that takes 0.1 to 4, above 1 supersampling) reaches the engine as `-ini:System:[SDL2Drv.SDL2Client]:RenderScale=`.
-  The launcher's renderer selection, at the bottom of its page, is the game's choice (GL4ES, UC2's only GPU
-  renderer) or Null for debugging, which adds `-NULLRENDERER` after any command line the launcher was started with.
+  The launcher's renderer selection, at the bottom of its page, is the game's choice (GL4ES, unless another was
+  chosen before), GL4ES, OpenGL ES 3 without GL4ES (UC2GL4Drv) or Null for debugging; it adds `-GL4ES`,
+  `-OPENGL4RENDERER` or `-NULLRENDERER` after any command line the launcher was started with.
 - The log goes to logcat (tag `UC2`; stdout and stderr as `UC2-stdio`) and to `System/Avaris.log`:
   `adb logcat -s UC2 UC2-stdio UC2Bridge SDL`. `adb shell setprop debug.uc2.nofault 1` leaves crashes to Android's
   crash reporter (a tombstone with the backtrace, `adb logcat -s DEBUG`).

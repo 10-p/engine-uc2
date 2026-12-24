@@ -347,6 +347,12 @@ public:
 	virtual UBOOL BindingShowsPresentPass() { return 1; }
 	// The main framebuffer, (re)created: the scene is drawn into it again whole every frame.
 	virtual void BindingMainFramebuffer( GLuint Framebuffer ) {}
+	// Whether glPolygonMode draws a wireframe pass; without it DrawWireframe draws the edges as lines.
+	virtual UBOOL BindingHasPolygonMode() { return !IsGLES; }
+	// Whether a framebuffer's attachments must have one size (OpenGL ES 2, WebGL).
+	virtual UBOOL BindingWantsOneSize() { return IsGLES; }
+	// Whether glReadPixels reads a depth buffer (the self-test).
+	virtual UBOOL BindingReadsDepth() { return !IsGLES; }
 	// Names the next draw for the binding's library (GL4ES: gl4es_drawName; NULL on desktop GL): while a new
 	// fixed-function program of the draw's state builds, the draw is made with the last ready program of its name.
 	static void (*DrawName)( unsigned long long Name );

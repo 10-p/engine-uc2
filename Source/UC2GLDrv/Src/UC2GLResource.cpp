@@ -249,7 +249,7 @@ void FOpenGLTexture::UploadMip( GLenum Target, FTexture* Texture, ETextureFormat
 
 		if( RenDev->SUPPORTS_GL_EXT_texture_compression_s3tc )
 		{
-			// (GLES: gl4es hands the image to the hardware as it is, transcoded to ASTC or ETC2, or decoded.)
+			// (GLES: the hardware gets the image as it is or transcoded to ASTC or ETC2, by gl4es or by UC2GL4Drv.)
 			BYTE* Data = new BYTE[Size];
 			appMemzero( Data, Size );
 			if( Texture )
@@ -501,7 +501,7 @@ UBOOL FOpenGLTexture::Cache(FBaseTexture* SourceTexture)
 					// corner of a larger depth buffer. A smaller target gets no depth buffer
 					// there: what the engine draws into such targets (filter and copy tiles)
 					// does not depth-test, and without a depth buffer the test passes anyway.
-					if( !RenDev->IsGLES || (USize == RenDev->MainWidth && VSize == RenDev->MainHeight) )
+					if( !RenDev->BindingWantsOneSize() || (USize == RenDev->MainWidth && VSize == RenDev->MainHeight) )
 						RenDev->AttachMainDepthStencil( FramebufferID );
 				}
 
@@ -1003,7 +1003,7 @@ INT FOpenGLDynamicIndexBuffer::AddIndices(FIndexBuffer* Indices)
 	// (G5: no InvalidateHardwareState: a buffer upload changes no material state; the streams and the index buffer are bound by every draw)
 
 	INT	BaseIndex = Offset / IndexSize;
-	if( RenDev->IsGLES )
+	if( !RenDev->BindingHasPolygonMode() )
 	{
 		Shadow.Empty( Size );
 		Shadow.Add( Size );

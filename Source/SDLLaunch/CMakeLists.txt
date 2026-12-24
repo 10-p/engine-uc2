@@ -34,6 +34,11 @@ if(TARGET UC2GL4ESDrv)
   list(PREPEND LINK_PACKAGES UC2GL4ESDrv)
   target_compile_definitions(${PROJECT_NAME} PRIVATE UC2_WITH_UC2GL4ESDRV=1)
 endif()
+# Its native OpenGL 4.1 / OpenGL ES 3.0 / WebGL 2 binding (the -OPENGL4RENDERER device).
+if(TARGET UC2GL4Drv)
+  list(PREPEND LINK_PACKAGES UC2GL4Drv)
+  target_compile_definitions(${PROJECT_NAME} PRIVATE UC2_WITH_UC2GL4DRV=1)
+endif()
 # The OpenAL audio device.
 if(TARGET UC2ALAudio)
   list(PREPEND LINK_PACKAGES UC2ALAudio)
