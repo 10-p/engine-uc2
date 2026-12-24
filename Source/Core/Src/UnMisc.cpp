@@ -1996,7 +1996,7 @@ static UBOOL IsPlainName( const TCHAR* Name )
 CORE_API UBOOL appIsRelaunchLine( const TCHAR* Cmd )
 {
 	guard(appIsRelaunchLine);
-	static const TCHAR* Never[] = { TEXT("EXEC="), TEXT("CONSOLECOMMAND="), TEXT("ABSLOG="), TEXT("INI:"), TEXT("DUMP=") };
+	static const TCHAR* Never[] = { TEXT("EXEC="), TEXT("COMMAND="), TEXT("CONSOLECOMMAND="), TEXT("ABSLOG="), TEXT("KTRACE="), TEXT("INPUTTEST="), TEXT("INI:"), TEXT("DUMP=") };
 	INT i;
 	for( i=0; i<ARRAY_COUNT(Never); i++ )
 		if( appStrfind( Cmd, Never[i] ) )
