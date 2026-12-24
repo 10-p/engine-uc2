@@ -574,7 +574,7 @@ void APlayerController::execServerMove(FFrame& Stack, RESULT_DECL)
 		{
 	        ClientErr = 10000;
 		}
-	    else if( LevelInfo->TimeSeconds - LastUpdateTime > (180.f / Max<INT>( 1800, Player->CurrentNetSpeed )) )
+	    else if( LevelInfo->TimeSeconds - LastUpdateTime > (180.f / Max<INT>( 1800, Player ? Player->CurrentNetSpeed : 0 )) )
 	    {
 	        if( !Pawn )
 			{

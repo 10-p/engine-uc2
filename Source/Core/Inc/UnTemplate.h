@@ -357,6 +357,7 @@ protected:
 	FORCEINLINE void Realloc( INT ElementSize )
 	{
 		guardSlow(FArray::Realloc);
+		check(ArrayMax>=0 && (ElementSize<=0 || ArrayMax<=MAXINT/ElementSize));
 		Data = appRealloc( Data, ArrayMax*ElementSize );
 		unguardfSlow(( TEXT("%i*%i"), ArrayMax, ElementSize ));
 	}
@@ -526,6 +527,8 @@ public:
 			Ar << AR_INDEX(A.ArrayNum);
 			if( Ar.IsLoading() )
 			{
+				if( !Ar.CheckCount( A.ArrayNum ) )
+					A.ArrayNum = 0;
 				A.ArrayMax = A.ArrayNum;
 				A.Realloc( sizeof(T) );
 			}
@@ -534,8 +537,10 @@ public:
 		else if( Ar.IsLoading() )
 		{
 			// Load array.
-			INT NewNum;
+			INT NewNum = 0;
 			Ar << AR_INDEX(NewNum);
+			if( !Ar.CheckCount( NewNum ) )
+				NewNum = 0;
 			A.Empty( NewNum );
 			for( INT i=0; i<NewNum; i++ )
 				Ar << *new(A)T;

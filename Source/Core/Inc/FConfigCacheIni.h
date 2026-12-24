@@ -190,6 +190,15 @@ public:
 		}
 		unguard;
 	}
+	// A setting is one line of its file, whatever its text holds.
+	static FString OneLine( const FString& Text, TCHAR Break )
+	{
+		FString Line = Text;
+		for( INT i=0; i<Line.Len(); i++ )
+			if( (*Line)[i]=='\n' || (*Line)[i]=='\r' )
+				((TCHAR*)*Line)[i] = Break;
+		return Line;
+	}
 	UBOOL Write( const TCHAR* Filename )
 	{
 		guard(FConfigFile::Write);
@@ -216,11 +225,11 @@ public:
 			The easiest fix for this is to check if this value begins with a space, and if so, add the quotes so that the value will
 			be imported correctly in the future.
 			*/
-			Text += FString::Printf( TEXT("[%s]%s"), *It.Key(), newline );
+			Text += FString::Printf( TEXT("[%s]%s"), *OneLine(It.Key(),'_'), newline );
 			for( FConfigSection::TIterator It2(It.Value()); It2; ++It2 )
 			{
 				UBOOL bUseQuotes = Quotes || (**It2.Value() == ' ');
-				Text += FString::Printf( TEXT("%s=%s%s%s%s"), *It2.Key(), bUseQuotes ? TEXT("\"") : TEXT(""), *It2.Value(), bUseQuotes ? TEXT("\"") : TEXT(""), newline );
+				Text += FString::Printf( TEXT("%s=%s%s%s%s"), *OneLine(*It2.Key(),'_'), bUseQuotes ? TEXT("\"") : TEXT(""), *OneLine(It2.Value(),' '), bUseQuotes ? TEXT("\"") : TEXT(""), newline );
 			}
 			Text += FString::Printf( newline );
 		}
@@ -331,7 +340,7 @@ public:
 
 		// If filename not specified, use default.
 		TCHAR Filename[256];
-		appStrcpy( Filename, InFilename ? InFilename : *SystemIni );
+		appStrncpy( Filename, InFilename ? InFilename : *SystemIni, ARRAY_COUNT(Filename)-4 );	// room for ".ini"
 
 		ValidateFileName(Filename);
 
@@ -355,7 +364,7 @@ public:
 		if ( InFilename )
 		{
 			TCHAR Filename[256];
-			appStrcpy( Filename, InFilename );
+			appStrncpy( Filename, InFilename, ARRAY_COUNT(Filename)-4 );
 			ValidateFileName(Filename);
 
 			FConfigFile* File = Find(Filename, 0);

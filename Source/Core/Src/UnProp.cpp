@@ -1183,7 +1183,19 @@ void UObjectProperty::SerializeItem( FArchive& Ar, void* Value, INT MaxReadBytes
 UBOOL UObjectProperty::NetSerializeItem( FArchive& Ar, UPackageMap* Map, void* Data ) const
 {
 	guardSlow(UByteProperty::NetSerializeItem);
-	return Map->SerializeObject( Ar, PropertyClass, *(UObject**)Data );
+	const UBOOL Result = Map->SerializeObject( Ar, PropertyClass, *(UObject**)Data );
+
+	// A class that comes in is one the variable may hold.
+	if( Ar.IsLoading() && *(UObject**)Data && PropertyClass==UClass::StaticClass() && GetClass()->IsChildOf(UClassProperty::StaticClass()) )
+	{
+		UClass* MetaClass = ((UClassProperty*)this)->MetaClass;
+		if( MetaClass && !(*(UClass**)Data)->IsChildOf(MetaClass) )
+		{
+			debugf( NAME_DevNet, TEXT("Received %s for %s"), (*(UObject**)Data)->GetFullName(), GetFullName() );
+			*(UObject**)Data = NULL;
+		}
+	}
+	return Result;
 	unguardobjSlow;
 }
 void UObjectProperty::Serialize( FArchive& Ar )

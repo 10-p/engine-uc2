@@ -1557,7 +1557,11 @@ void UClass::Bind()
 		}
 		else if( !GIsEditor )
 		{
-			appErrorf( TEXT("Can't bind to native class %s"), GetPathName() );
+			// A class that the other machine named acts as its parent instead.
+			if( GIsNetObjectLoad )
+				debugf( NAME_Warning, TEXT("Can't bind to native class %s"), GetPathName() );
+			else
+				appErrorf( TEXT("Can't bind to native class %s"), GetPathName() );
 		}
 	}
 	if( !ClassConstructor && GetSuperClass() )
@@ -1822,6 +1826,9 @@ void UClass::Serialize( FArchive& Ar )
 	}
 	Ar << Dependencies << PackageImports;
 	Ar << ClassWithin << ClassConfigName;
+	// A settings file is named, never placed.
+	if( appStrchr(*ClassConfigName,'/') || appStrchr(*ClassConfigName,'\\') || appStrchr(*ClassConfigName,':') )
+		ClassConfigName = NAME_System;
 	Ar << HideCategories;
 
 	// Defaults.
@@ -2317,7 +2324,13 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
 {
 	EExprToken Expr=(EExprToken)0;
 	guard(SerializeExpr);
-	#define XFER(T) {Ar << *(T*)&Script(iCode); iCode += sizeof(T); }
+	#define XFER(T) \
+	{ \
+		if( iCode+(INT)sizeof(T)>Script.Num() ) \
+			appErrorf( TEXT("Script serialization mismatch: Got %i, expected %i"), iCode+(INT)sizeof(T), Script.Num() ); \
+		Ar << *(T*)&Script(iCode); \
+		iCode += sizeof(T); \
+	}
 
 	#define XFERNAME() {if((GUglyHackFlags&64)==0) XFER(FName) else XFER(INT)}
 
@@ -2327,6 +2340,8 @@ EExprToken UStruct::SerializeExpr( INT& iCode, FArchive& Ar )
     #define XFERPTR(T) \
     { \
         T x = NULL; \
+        if (iCode + (INT)sizeof(INT) > Script.Num()) \
+            appErrorf( TEXT("Script serialization mismatch: Got %i, expected %i"), iCode+(INT)sizeof(INT), Script.Num() ); \
         if (!Ar.IsLoading()) \
             x = (T) UObject::SerialIndexPointer(*(INT*)&Script(iCode)); \
         Ar << x; \
@@ -2783,8 +2798,7 @@ void UFunction::Bind()
 		appSprintf( Proc, TEXT("int%sexec%s"), GetOwnerClass()->GetNameCPP(), GetName() );
 		UPackage* ClassPackage = GetOwnerClass()->GetOuterUPackage();
 		Native* Ptr = (Native*)ClassPackage->GetDllExport( Proc, 1 );
-		if( Ptr )
-			Func = *Ptr;
+		Func = Ptr ? *Ptr : &UObject::execUndefined;
 	}
 	unguard;
 }

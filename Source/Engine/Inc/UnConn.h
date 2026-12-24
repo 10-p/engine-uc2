@@ -86,6 +86,7 @@ class ENGINE_API UNetConnection : public UPlayer
 	BITFIELD			bTimeSensitive:1;		// Whether contents are time-sensitive.
 	//From "Internal" section
 	BITFIELD			bPassedChallenge:1;		// Whether client has passed the challenge/response mechanism.
+	BITFIELD			bPassedLogin:1;			// Whether the server has let the client in: JOIN needs it.
 	BITFIELD			bForceTimeout:1;		// reduce timeout to zero and begin reconnect sequence (used for speeding up server travels on Xbox)
 	//From "Cheat Protection" section
 	BITFIELD			bValidated:1;			// Has this connection been validated

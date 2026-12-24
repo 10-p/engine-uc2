@@ -103,6 +103,21 @@ void UPackageMap::Copy( UPackageMap* Other )
 	unguard;
 }
 
+// Before a change: a map that shares another's lists takes copies of its own.
+void UPackageMap::Own()
+{
+	guard(UPackageMap::Own);
+	if( bCopy )
+	{
+		List              = NEW TArray<FPackageInfo>( *List );
+		LinkerMap         = NEW TMap<UObject*,INT>( *LinkerMap );
+		ClassFieldIndices = NEW TMap<UObject*,FClassNetCache*>;
+		NameIndices       = NEW TArray<INT>( *NameIndices );
+		bCopy             = 0;
+	}
+	unguard;
+}
+
 void UPackageMap::CopyLinkers( UPackageMap* Other )
 {
 	guard(UPackageMap::CopyLinkers);
@@ -180,6 +195,9 @@ FClassNetCache* UPackageMap::GetClassNetCache( UClass* Class )
 		if( Class->GetSuperClass() )
 		{
 			Result->Super		         = GetClassNetCache(Class->GetSuperClass());
+		}
+		if( Result->Super )	// (none when its package is not in the map)
+		{
 			Result->RepProperties        = Result->Super->RepProperties;
 			Result->RepConditionCount    = Result->Super->RepConditionCount;
 			Result->FieldsBase           = Result->Super->GetMaxIndex();
@@ -286,17 +304,17 @@ void UPackageMap::Compute()
 			// replicates needs them. For an unpatched file the last generation equals the counts.
 			if( Info.LocalGeneration>0 )
 			{
-				Info.ObjectCount  = Min( Info.ObjectCount, Info.Linker->Summary.Generations(Info.LocalGeneration-1).ExportCount );
-				Info.NameCount    = Min( Info.NameCount,   Info.Linker->Summary.Generations(Info.LocalGeneration-1).NameCount   );
+				Info.ObjectCount  = Clamp( Info.Linker->Summary.Generations(Info.LocalGeneration-1).ExportCount, 0, Info.ObjectCount );
+				Info.NameCount    = Clamp( Info.Linker->Summary.Generations(Info.LocalGeneration-1).NameCount,   0, Info.NameCount   );
 			}
-			if( Info.RemoteGeneration==0 )
+			if( Info.RemoteGeneration<=0 )
 			{
 				Info.RemoteGeneration = Info.LocalGeneration;
 			}
 			if( Info.RemoteGeneration<Info.LocalGeneration )
 			{
-				Info.ObjectCount  = Min( Info.ObjectCount, Info.Linker->Summary.Generations(Info.RemoteGeneration-1).ExportCount );
-				Info.NameCount    = Min( Info.NameCount,   Info.Linker->Summary.Generations(Info.RemoteGeneration-1).NameCount   );
+				Info.ObjectCount  = Clamp( Info.Linker->Summary.Generations(Info.RemoteGeneration-1).ExportCount, 0, Info.ObjectCount );
+				Info.NameCount    = Clamp( Info.Linker->Summary.Generations(Info.RemoteGeneration-1).NameCount,   0, Info.NameCount   );
 			}
 			MaxObjectIndex       += Info.ObjectCount;
 			MaxNameIndex         += Info.NameCount;
@@ -360,9 +378,11 @@ UObject* UPackageMap::IndexToObject( INT Index, UBOOL Load )
 				UObject* Result = Info.Linker->ExportMap(Index)._Object;
 				if( !Result && Load )
 				{
+					GIsNetObjectLoad++;
 					UObject::BeginLoad();
 					Result = Info.Linker->CreateExport(Index);
 					UObject::EndLoad();
+					GIsNetObjectLoad--;
 				}
 				return Result;
 			}

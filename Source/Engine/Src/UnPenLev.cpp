@@ -235,17 +235,19 @@ void UNetPendingLevel::NotifyReceivedText( UNetConnection* Connection, const TCH
 			Connection->State = USOCK_Closed;
 		}
 	}
-	else if( ParseCommand( &Text, TEXT("USES") ) )
+	else if( ParseCommand( &Text, TEXT("USES") ) && !Success )
 	{
 		// Dependency information.
-		FPackageInfo& Info = *new(*Connection->PackageMap->List)FPackageInfo(NULL);
 		TCHAR PackageName[NAME_SIZE]=TEXT("");
+		Parse( Text, TEXT("PKG="), PackageName, ARRAY_COUNT(PackageName) );
+		if( FName(PackageName)==NAME_None )
+			return;
+		FPackageInfo& Info = *new(*Connection->PackageMap->List)FPackageInfo(NULL);
 		Parse( Text, TEXT("GUID=" ), Info.Guid );
 		Parse( Text, TEXT("GEN=" ),  Info.RemoteGeneration );
 		Parse( Text, TEXT("SIZE="),  Info.FileSize );
 		Info.DownloadSize = Info.FileSize;
 		Parse( Text, TEXT("FLAGS="), Info.PackageFlags );
-		Parse( Text, TEXT("PKG="), PackageName, ARRAY_COUNT(PackageName) );
 		Parse( Text, TEXT("FNAME="), Info.URL );
 		Info.Parent = CreatePackage(NULL,PackageName);
 	}
@@ -496,7 +498,7 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 #ifndef FINAL_RELEASE
 		}
 		#if UNICODE
-		catch( TCHAR* CatchError )
+		catch( const TCHAR* CatchError )
 		#else
 		catch( char* CatchError )
 		#endif
@@ -512,7 +514,8 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 	
 	// load the game class
 	UClass* GameClass = (UClass*)StaticLoadObject(UClass::StaticClass(), NULL, URL.GetOption(TEXT("GAME="), TEXT("Engine.GameInfo")), NULL, LOAD_NoWarn, NULL);
-	checkSlow(GameClass && GameClass->IsChildOf(AGameInfo::StaticClass()));
+	if (!GameClass || !GameClass->IsChildOf(AGameInfo::StaticClass()))
+		GameClass = AGameInfo::StaticClass();
 	// if we have classes or XPRs we must start loading after the level has been loaded, do that now
 	if (LoadClassNames.Num() || GameClass->GetDefaultObject<AGameInfo>()->RequiredXPRs.Num())
 	{
@@ -532,7 +535,8 @@ void UNetPendingLevel::ReceiveNextFile( UNetConnection* Connection )
 				bPreloadedLevel = true;
 				// reload the game class
 				GameClass = (UClass*)StaticLoadObject(UClass::StaticClass(), NULL, URL.GetOption(TEXT("GAME="), TEXT("Engine.GameInfo")), NULL, LOAD_NoWarn, NULL);
-				checkSlow(GameClass && GameClass->IsChildOf(AGameInfo::StaticClass()));
+				if (!GameClass || !GameClass->IsChildOf(AGameInfo::StaticClass()))
+					GameClass = AGameInfo::StaticClass();
 			}
 		}
 		if (Error == TEXT(""))

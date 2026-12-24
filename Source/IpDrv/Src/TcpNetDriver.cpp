@@ -282,7 +282,7 @@ void UTcpNetDriver::TickDispatch( FLOAT DeltaTime )
 				if( IpAddressMatches( ((UTcpipConnection*)ClientConnections(i))->RemoteAddr, FromAddr ) && ((UTcpipConnection*)ClientConnections(i))->OpenedTime > (appSeconds() - 60.0) )
 					SameIPCount++;
 
-			if( SameIPCount < MaxConnPerIPPerMinute )
+			if( MaxConnPerIPPerMinute<0 || SameIPCount<MaxConnPerIPPerMinute )	// below 0: no limit
 			{
 			    // If we didn't find a client connection, maybe create a new one.
 			    if( !Connection && Notify->NotifyAcceptingConnection()==ACCEPTC_Accept )

@@ -57,7 +57,15 @@ UBOOL UPackageMapLevel::SerializeObject( FArchive& Ar, UClass* Class, UObject*& 
 			// Static object.
 			Ar.SerializeInt( Index, MaxObjectIndex );
 			if( !Ar.IsError() )
+			{
 				Object = IndexToObject( Index, 1 );
+
+				// A map's actor that is gone from the level is loaded from the file again, outside any level: it is none.
+				AActor* Actor = Cast<AActor>(Object);
+				ULevel* Level = Actor && !Actor->XLevel && Connection->Driver && Connection->Driver->Notify ? Connection->Driver->Notify->NotifyGetLevel() : NULL;
+				if( Level && Actor->GetOuter()==Level->GetOuter() )
+					Object = NULL;
+			}
 			// Diagnostic, which export a static index named when it resolves to nothing here.
 			if( !Object && !Ar.IsError() )
 			{
@@ -403,6 +411,14 @@ UBOOL UNetDriver::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 void UNetDriver::NotifyActorDestroyed( AActor* ThisActor )
 {
 	guard(UNetDriver::NotifyActorDestroyed);
+	// A client's channel lets go of an actor that the client itself destroyed, as of one that was torn off.
+	UActorChannel* ServerChannel = ServerConnection ? ServerConnection->ActorChannels.FindRef(ThisActor) : NULL;
+	if( ServerChannel )
+	{
+		ServerConnection->ActorChannels.Remove( ThisActor );
+		ServerChannel->Actor = NULL;
+		ServerChannel->bTornOff = 1;
+	}
 	for( INT i=ClientConnections.Num()-1; i>=0; i-- )
 	{
 		UNetConnection* Connection = ClientConnections(i);
@@ -449,7 +465,8 @@ UChildConnection* UNetDriver::CreateChild(UNetConnection* Parent)
 	guard(UNetDriver::CreateChild);
 
 	debugf( NAME_DevSplitScreen, TEXT("Creating child connection with %s parent"), Parent->GetName() );
-	UChildConnection* child = new UChildConnection();
+	// (without parentheses: they would clear the class and the name that operator new has set)
+	UChildConnection* child = new UChildConnection;
 	child->Driver = this;
 	child->URL = FURL();
 	child->State = Parent->State;

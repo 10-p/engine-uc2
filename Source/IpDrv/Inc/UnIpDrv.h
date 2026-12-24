@@ -134,7 +134,10 @@ public:
 	{	
 		debugf( TEXT("Resolving %s..."), InHostName );
 
-		appMemcpy( HostName, appToAnsi(InHostName), appStrlen(InHostName) + 1 );
+		// A name longer than any DNS name is cut, and does not resolve.
+		const INT NameLen = Min( appStrlen(InHostName), (INT)ARRAY_COUNT(HostName)-1 );
+		appMemcpy( HostName, appToAnsi(InHostName), NameLen );
+		HostName[NameLen] = 0;
 		*Error = 0;
 		ThreadId = 1;
 
@@ -152,10 +155,9 @@ public:
 	}
 	UBOOL Resolved()
 	{
-#if __UNIX__
-		if( ThreadId==0 )
-			pthread_join(ResolveThread, NULL);
-#endif
+		// ThreadId==0 (set by the thread just before it exits) is the completion signal. The POSIX
+		// resolve thread is created PTHREAD_CREATE_DETACHED (the constructor above) and reaps itself:
+		// pthread_join on a detached thread is invalid (bionic aborts the process on it).
 		return ThreadId==0;
 	}
 	const TCHAR* GetError()

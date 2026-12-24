@@ -257,7 +257,8 @@ void AInternetLink::execGameSpyValidate( FFrame& Stack, RESULT_DECL )
 
 	BYTE* Pos = EncryptedString;
 	const TCHAR* Tmp = *ValidationString;
-	while( *Tmp )
+	INT Cnt = ValidateSize;
+	while( *Tmp && Cnt-- )
 		*Pos++ = *Tmp++;
 
 	gs_encrypt( EncryptedString, ValidateSize, SecretKey );
@@ -1078,7 +1079,7 @@ FArchiveUdpReader::FArchiveUdpReader( BYTE* InData, INT InLength )
 void FArchiveUdpReader::Serialize( void* V, INT l )
 {
 	guard(FArchiveUdpReader::Serialize);
-	if( l <= Length )
+	if( l>=0 && l<=Length )
 	{
         appMemcpy( V, Data, l );
 		Data += l;

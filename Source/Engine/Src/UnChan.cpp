@@ -102,7 +102,7 @@ FArchive& operator<<(FArchive& Ar,FNetString& NetString)
 {
 	Ar << NetString.Length;
 	// Detect buffer overrun attacks
-	if (Ar.IsLoading() && NetString.Length > (MAX_STRING_SERIALIZE_SIZE - 1))
+	if (Ar.IsLoading() && (NetString.Length < 0 || NetString.Length > (MAX_STRING_SERIALIZE_SIZE - 1)))
 	{
 		Ar.SetInError();
 		return Ar;
@@ -127,7 +127,7 @@ FArchive& operator<<(FArchive& Ar,FNetString& NetString)
 		// buffer overruns in the FBunchOut class
 		for (INT Index = 0; Index < NetString.Length; Index++)
 		{
-			BYTE b;
+			BYTE b = 0;
 			Ar << b;
 			ReadFrom[Index] = b;
 		}
@@ -242,6 +242,12 @@ void UChannel::Destroy()
 	}
 
 	// Free any pending incoming and outgoing bunches.
+	// (nothing is merged into the last of them any more)
+	if( Connection->LastOut.GetChannelIndex()==ChIndex )
+	{
+		Connection->LastOutBunch = NULL;
+		Connection->bAllowMerge = 0;
+	}
 	for( FOutBunch* Out=OutRec, *NextOut; Out; Out=NextOut )
 		{NextOut = Out->Next; delete Out;}
 	for( FInBunch* In=InRec, *NextIn; In; In=NextIn )
@@ -683,7 +689,7 @@ void UControlChannel::ReceivedBunch( FInBunch& Bunch )
 		//jg -- Changed to use my memory friendly class
 		FNetStringRead Text;
 		Bunch << Text;
-		if( Bunch.IsError() )
+		if( Bunch.IsError() || Connection->State==USOCK_Closed )
 			break;
 #if DO_ENABLE_NET_TEST
 		UC2NetTestNoteText( Connection, *Text, 0 );	// [UC2NetTest] Drop= triggers (UC2NetTest.cpp)
@@ -936,6 +942,12 @@ void UActorChannel::SetChannelActor( AActor* InActor )
 				SendBunch( &Bunch, 0 );
 				Connection->PendingOutRec[ChIndex]++;
 			}
+			else
+			{
+				// More is waiting than the buffer holds: the two sides cannot be brought back in step.
+				Connection->State = USOCK_Closed;
+				break;
+			}
 		}
 	
 		Connection->OutReliable[ChIndex] = RealOutReliable;
@@ -997,6 +1009,13 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 		UObject* Object;
 		Bunch << Object;
 		AActor* InActor = Cast<AActor>( Object );
+		if( InActor && ((!InActor->bStatic && !InActor->bNoDelete) || InActor->XLevel!=Level) )
+		{
+			// Only the level's persistent actors are sent by reference: this one has another channel, or no level.
+			debugf( NAME_DevNet, TEXT("Received a reference to %s for a new channel"), InActor->GetFullName() );
+			bBroken = true;
+			return;
+		}
 		if( InActor==NULL )
 		{
 			// Transient actor.
@@ -1031,8 +1050,12 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 				{
 					InActor = Level->SpawnActor( ActorClass, NAME_None, Location, Rotation, NULL, IGNORE_SPAWN_Collision|IGNORE_SPAWN_DetailLevel, 1 );					
 				}
+				if ( !InActor )
+				{
+					bBroken = true;
+					return;
+				}
 			}
-			check(InActor);
 		}
 		//scion rwd - net debug
 		if (InActor->bNetDebug)
@@ -1108,6 +1131,13 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			BYTE Element=0;
 			if( It->ArrayDim != 1 )
 				Bunch << Element;
+			if( Element >= It->ArrayDim )
+			{
+				// Not an element of this property.
+				debugf( NAME_DevNet, TEXT("Received element %i of %s in %s"), Element, It->GetName(), Actor->GetFullName() );
+				Bunch.SetInError();
+				return;
+			}
 
 			// Pointer to destiation.
 			BYTE* DestActor  = (BYTE*)Actor;
@@ -1151,6 +1181,21 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 			INT   Offset = It->Offset + Element*It->ElementSize;
 			BYTE* Data   = DestActor ? (DestActor + Offset) : NewZeroed<BYTE>(GMem,It->ElementSize);
 			It->NetSerializeItem( Bunch, Connection->PackageMap, Data );
+			// An owner or a base that this actor owns or carries, itself or further up, is none.
+			if( Data==(BYTE*)&Actor->Owner )
+				for( AActor* Top=Actor->Owner; Top; Top=Top->Owner )
+					if( Top==Actor )
+					{
+						Actor->Owner = NULL;
+						break;
+					}
+			if( Data==(BYTE*)&Actor->Base )
+				for( AActor* Top=Actor->Base; Top; Top=Top->Base )
+					if( Top==Actor )
+					{
+						Actor->Base = NULL;
+						break;
+					}
 
 			if( DestValid )
 			{
@@ -1208,6 +1253,8 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 				}
 			}
 		}
+		else
+			bJustSpawned = 0;
 
 		// Handle function calls.
 		if( FieldCache && Cast<UFunction>(FieldCache->Field,CLASS_IsAUFunction) )
@@ -1281,7 +1328,7 @@ void UActorChannel::ReceivedBunch( FInBunch& Bunch )
 		}
 		else if( FieldCache )
 		{
-			appErrorf( TEXT("Invalid replicated field %i in %s"), RepIndex, Actor->GetFullName() );
+			debugf( NAME_DevNet, TEXT("Invalid replicated field %i in %s"), RepIndex, Actor->GetFullName() );
 			return;
 		}
 	}
@@ -1698,7 +1745,8 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 	{
 		// Receiving a file sent from the other side.
 		checkSlow(Bunch.GetNumBytes());
-		Download->ReceiveData( Bunch.GetData(), Bunch.GetNumBytes() );
+		if( Download )
+			Download->ReceiveData( Bunch.GetData(), Bunch.GetNumBytes() );
 	}
 	else
 	{
@@ -1718,11 +1766,17 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 				// User cancelled optional file download.
 				// Remove it from the package map
 				debugf( TEXT("User skipped download of '%s'"), SrcFilename );
-				Connection->PackageMap->List->Remove( PackageIndex );
+				if( !Connection->Actor && Connection->PackageMap->List->IsValidIndex(PackageIndex) && (*Connection->PackageMap->List)(PackageIndex).URL==SrcFilename && ((*Connection->PackageMap->List)(PackageIndex).PackageFlags & PKG_ClientOptional) )
+				{
+					Connection->PackageMap->Own();
+					Connection->PackageMap->List->Remove( PackageIndex );
+				}
+				delete SendFileAr;
+				SendFileAr = NULL;
 				return;
 			}
 		}
-		else
+		else if( !*SrcFilename )	// One request for each channel.
 		{
 			// Request to send a file.
 			FGuid Guid;
@@ -1756,6 +1810,11 @@ void UFileChannel::ReceivedBunch( FInBunch& Bunch )
 		}
 
 		// Illegal request; refuse it by closing the channel.
+		if( SendFileAr )
+		{
+			delete SendFileAr;
+			SendFileAr = NULL;
+		}
 		debugf( NAME_DevNet, LocalizeError(TEXT("NetInvalid"),TEXT("Engine")) );
 		FOutBunch Bunch( this, 1 );
 		SendBunch( &Bunch, 0 );
@@ -1774,7 +1833,7 @@ void UFileChannel::Tick()
 	while( !bOpenedLocally && SendFileAr && IsNetReady(LanPlay) && (Size=MaxSendBytes())!=0 )
 	{
 		// Sending.
-		INT Remaining = (*Connection->PackageMap->List)(PackageIndex).FileSize - SentData;
+		INT Remaining = SendFileAr->TotalSize()-SentData;
 		FOutBunch Bunch( this, Size>=Remaining );
 		Size = Min( Size, Remaining );
 		BYTE* Buffer = (BYTE*)appAlloca( Size );
@@ -1825,14 +1884,14 @@ void UFileChannel::Destroy()
 FString UFileChannel::Describe()
 {
 	guard(UFileChannel::Describe);
-	FPackageInfo& Info = (*Connection->PackageMap->List)(PackageIndex);
+	const INT FileSize = Connection->PackageMap->List->IsValidIndex(PackageIndex) ? (*Connection->PackageMap->List)(PackageIndex).FileSize : 0;
 	return FString::Printf
 	(
 		TEXT("File='%s', %s=%i/%i "),
 		bOpenedLocally ? (Download?Download->TempFilename:TEXT("")): SrcFilename,
 		bOpenedLocally ? TEXT("Received") : TEXT("Sent"),
 		bOpenedLocally ? (Download?Download->Transfered:0): SentData,
-		Info.FileSize
+		FileSize
 	) + UChannel::Describe();
 	unguard;
 }

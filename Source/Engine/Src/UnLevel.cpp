@@ -609,6 +609,7 @@ UBOOL ULevel::Exec( const TCHAR* Cmd, FOutputDevice& Ar )
 
 		if( URL.Map.Right(4).Locs()!=TEXT(".dem") )
 			URL.Map += TEXT(".dem");
+		URL.Map = appScriptFilename( *URL.Map );
 		UClass* DemoDriverClass = StaticLoadClass( UDemoRecDriver::StaticClass(), NULL, TEXT("ini:Engine.Engine.DemoRecordingDevice"), NULL, LOAD_NoFail, NULL );
 		DemoRecDriver           = ConstructObject<UDemoRecDriver>( DemoDriverClass );
 		FString Error;
@@ -1173,28 +1174,32 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 			// Client specifying his generation.
 			FGuid Guid(0,0,0,0);
 			Parse( Text, TEXT("GUID=" ), Guid );
-			for( TArray<FPackageInfo>::TIterator It(*Connection->PackageMap->List); It; ++It )
-				if( It->Guid==Guid )
-					Parse( Text, TEXT("GEN=" ), It->RemoteGeneration );
+			for( INT i=0; i<Connection->PackageMap->List->Num() && !Connection->Actor; i++ )
+				if( (*Connection->PackageMap->List)(i).Guid==Guid )
+				{
+					Connection->PackageMap->Own();
+					Parse( Text, TEXT("GEN=" ), (*Connection->PackageMap->List)(i).RemoteGeneration );
+				}
 		}
 		else if( ParseCommand( &Text, TEXT("SKIP") ) )
 		{
 			FGuid Guid(0,0,0,0);
 			Parse( Text, TEXT("GUID=" ), Guid );
-			if( Connection->PackageMap )
+			if( Connection->PackageMap && !Connection->Actor )
 			{
 				for (INT i = 0;i < Connection->PackageMap->List->Num(); i++)
 				{
-					if ((*Connection->PackageMap->List)(i).Guid == Guid)
+					if ((*Connection->PackageMap->List)(i).Guid == Guid && ((*Connection->PackageMap->List)(i).PackageFlags & PKG_ClientOptional))
 					{
 						debugf(TEXT("User skipped download of '%s'"), *(*Connection->PackageMap->List)(i).URL);
+						Connection->PackageMap->Own();
 						Connection->PackageMap->List->Remove(i);
 						break;
 					}
 				}
 			}
 		}
-		else if( ParseCommand(&Text,TEXT("LOGIN")) )
+		else if( ParseCommand(&Text,TEXT("LOGIN")) && !Connection->bPassedLogin )
 		{
 			// Admit or deny the player here.
 			INT Response=0;
@@ -1227,9 +1232,10 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 				Connection->State = USOCK_Closed;
 				return;
 			}
+			Connection->bPassedLogin = true;
 			WelcomePlayer( Connection );
 		}
-		else if( ParseCommand(&Text,TEXT("JOIN")) && !Connection->Actor )
+		else if( ParseCommand(&Text,TEXT("JOIN")) && !Connection->Actor && Connection->bPassedLogin )
 		{
 
 			// Make sure Client is verified
@@ -1264,6 +1270,17 @@ void ULevel::NotifyReceivedText( UNetConnection* Connection, const TCHAR* Text )
 			FString SplitRequestURL = Connection->RequestURL;
 			Parse( Text, TEXT("GAMEPAD="), GamePadIndex );
 			Parse( Text, TEXT("URL="), SplitRequestURL );
+
+			// A split player joins beside the connection's own, four at most.
+			INT NumSplitPlayers = 0;
+			for( INT i=0; i<Connection->Children.Num(); i++ )
+				if( Connection->Children(i)->Actor )
+					NumSplitPlayers++;
+			if( !Connection->Actor || NumSplitPlayers>=3 )
+			{
+				debugf( NAME_DevSplitScreen, TEXT("JOINSPLIT: refused, %i split players"), NumSplitPlayers );
+				return;
+			}
 
 			// check we don't already have this joinsplit dude
 			for( INT i=0; i<Connection->Children.Num(); i++ )
