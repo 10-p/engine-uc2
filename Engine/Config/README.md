@@ -173,3 +173,4 @@ pre-commit gate checks the inis; its `docs/CONVENTIONS.md`, section "Ini config 
 | `5` | Nothing they use: the web `Default.ini` leaves out `[UC2GL4ESDrv.UC2GL4ESRenderDevice] GLESVersion` (the page is always WebGL 2), so a web `Avaris.ini` on version 4 keeps a `GLESVersion=3` that nothing reads. |
 | `6` | `[UC2GL4Drv.UC2GL4RenderDevice]`: the section; without it the device runs with its compiled defaults. |
 | `7` | The Android set's `[UC2GL4Drv.UC2GL4RenderDevice] UseVSync=True` (it was `False`): the frame paced by the display, as the GL4ES device's. |
+| `8` | `[ufront.Servers]` (every set): the section; without it both of its keys are off. |

@@ -136,7 +136,10 @@ tracked. The repository holds no UnrealScript either, only our changes to the sc
   limit); status queries are answered 8 at once and then one a second for an address, 100 a second for the server. On
   a server's level, scripts cannot start programs (`RELAUNCH`, addresses other than http and https) or run
   commandlets, choose the folder of a file they write, or change the System's settings and the sound driver's
-  `WaveFile`: those are set in the ini file. A key or an alias does not run `RELAUNCH`.
+  `WaveFile`: those are set in the ini file. A key or an alias does not run `RELAUNCH`. `[ufront.Servers]
+  OriginalServerScripts=True` in the ini file gives a server's scripts, keys and `RELAUNCH` what the original game
+  lets them; `OriginalServerSaves=True` lets an online game be saved. Both are read at the start and cannot be changed
+  from the game.
 - **Portable platform layer**: Core's Unix layer (Linux, MinGW, Emscripten) with UC2's platform contract.
 - **Player log**: status lines, warnings, errors and console-command answers; the port's diagnostic and repeated lines
   (AutoFOV, dynamic gamma, resize and framebuffer, GL capabilities and programs, movies, network statistics, audio

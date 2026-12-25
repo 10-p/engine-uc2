@@ -639,7 +639,8 @@ starts again with the arguments on Linux and Windows; an Android app and a page 
 over instead: `./ucc-bin server <url>` on Linux (in an `xterm` when one is installed), `ucc.exe server <url>` on
 Windows; on the web it is a fatal error, `Failed to launch process. Relaunch: <arguments>`. On a server's level, and
 while one of its scripts is left, the command is refused and logged. Its line can name the settings files in use and a
-log, and no other file, command or setting. A key's binding or an alias never runs it.
+log, and no other file, command or setting. A key's binding or an alias never runs it. With `[ufront.Servers]
+OriginalServerScripts=True` none of this applies.
 
 ## The log
 

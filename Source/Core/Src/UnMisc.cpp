@@ -1886,13 +1886,14 @@ CORE_API UBOOL appIsWebURL( const TCHAR* URL )
 //
 static UBOOL GServerPackageOpened = 0;
 CORE_API INT GKeyCommands=0;
+CORE_API UBOOL GOriginalServerScripts=0, GOriginalServerSaves=0;
 CORE_API UBOOL appServerScripts()
 {
-	return GIsNetClient || (GIsClient && GServerPackageOpened);
+	return !GOriginalServerScripts && (GIsNetClient || (GIsClient && GServerPackageOpened));
 }
 
 //
-// Whether an object of a class that a server sent is still in use. (One that waits for the garbage collection is not.)
+// Whether an object is of a class that a server sent. (One that waits for the garbage collection is not.)
 //
 static UBOOL IsServerObject( UObject* Object )
 {
@@ -1901,9 +1902,16 @@ static UBOOL IsServerObject( UObject* Object )
 		Package = Package->GetOuter();
 	return Package->IsA(UPackage::StaticClass()) && (((UPackage*)Package)->PackageFlags & PKG_Unsecure) && !Object->IsPendingKill();
 }
+//
+// Whether a server's scripts can act: its level is played, or an object of a class that it sent is still in use.
+//
 CORE_API UBOOL appServerObjects()
 {
 	guard(appServerObjects);
+	if( GOriginalServerScripts )
+		return 0;
+	if( GIsNetClient )
+		return 1;
 	UBOOL bMarked = 0;
 	for( TObjectIterator<UObject> It; It; ++It )
 		if( IsServerObject( *It ) )
@@ -1933,7 +1941,7 @@ CORE_API UBOOL appPackageOpened( const TCHAR* Filename )
 	const FString Caps = FString(Name).Caps();
 	if( Caps.InStr(TEXT(".UXX"))==-1 && Caps.InStr(TEXT(".TMP"))==-1 && (!GSys || !GSys->CacheExt.Len() || Caps.InStr(*GSys->CacheExt.Caps())==-1) )
 		return 0;
-	if( !GServerPackageOpened )
+	if( !GServerPackageOpened && !GOriginalServerScripts )
 		debugf( TEXT("%s came from a server: scripts start no programs and choose no folders until the game ends"), Name );
 	GServerPackageOpened = 1;
 	return 1;
@@ -2006,6 +2014,8 @@ static UBOOL IsPlainName( const TCHAR* Name )
 CORE_API UBOOL appIsRelaunchLine( const TCHAR* Cmd )
 {
 	guard(appIsRelaunchLine);
+	if( GOriginalServerScripts )
+		return 1;
 	static const TCHAR* Never[] = { TEXT("EXEC="), TEXT("COMMAND="), TEXT("CONSOLECOMMAND="), TEXT("ABSLOG="), TEXT("KTRACE="), TEXT("INPUTTEST="), TEXT("INI:"), TEXT("DUMP=") };
 	INT i;
 	for( i=0; i<ARRAY_COUNT(Never); i++ )
@@ -2239,6 +2249,24 @@ CORE_API void appApplyIniOverrides()
 	unguard;
 }
 
+//
+// [ufront.Servers]: what a server's scripts may do on a player's computer beyond the protections, as in the original
+// game. Read once, before any script runs; from then on the config cache lets nothing write the section.
+//
+static UBOOL GServerKeysRead = 0;
+CORE_API UBOOL appIsServerSection( const TCHAR* Section )
+{
+	return GServerKeysRead && !appStricmp( Section, TEXT("ufront.Servers") );
+}
+static void appReadServerKeys()
+{
+	guard(appReadServerKeys);
+	GConfig->GetBool( TEXT("ufront.Servers"), TEXT("OriginalServerScripts"), GOriginalServerScripts, GIni );
+	GConfig->GetBool( TEXT("ufront.Servers"), TEXT("OriginalServerSaves"), GOriginalServerSaves, GIni );
+	GServerKeysRead = 1;
+	unguard;
+}
+
 CORE_API UBOOL appReadTestKey( const TCHAR* Key, FString& Value, const TCHAR* Section, const TCHAR* Section2, const TCHAR* Section3 )
 {
 	guard(appReadTestKey);
@@ -2422,6 +2450,7 @@ CORE_API void appInit( const TCHAR* InPackage, const TCHAR* InCmdLine, FMalloc* 
 	// `-ini:<File>:[<Section>]:<Key>=<Value>` switches (the launcher's player name, per-launch settings): after
 	// the inis are known and before anything reads them, notably the language below.
 	appApplyIniOverrides();
+	appReadServerKeys();
 
 	// [Engine.Engine] ScriptSaveConfig (UC2ScriptSaveConfig.h): read once here, so a -ini: override applies and the
 	// setting cannot change under a running game.
