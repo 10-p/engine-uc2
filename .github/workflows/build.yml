@@ -97,7 +97,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ env.VERSION }}-cooker
           path: out/*-cooker.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - uses: actions/upload-artifact@v7
         if: ${{ !contains(steps.copy.outputs.absent, 'patched-scripts') }}
@@ -105,7 +105,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ env.VERSION }}-patched-scripts
           path: out/*-patched-scripts.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - uses: actions/upload-artifact@v7
         if: ${{ !contains(steps.copy.outputs.absent, 'unrealed-bitmaps') }}
@@ -113,7 +113,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ env.VERSION }}-unrealed-bitmaps
           path: out/*-unrealed-bitmaps.zip
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
   # The generated inis are what their generators write, and the release data names files that exist.
   inis:
@@ -237,7 +237,7 @@ jobs:
           path: out/
           if-no-files-found: error
           # Short retention keeps the artifact quota free; the `latest` job keeps the newest build.
-          retention-days: 7
+          retention-days: 2
 
   windows:
     name: windows (${{ matrix.preset }})
@@ -322,7 +322,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ needs.version.outputs.version }}-${{ matrix.platform }}
           path: out/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
       - uses: actions/upload-artifact@v7
         if: matrix.preset == 'windows'
@@ -330,7 +330,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ needs.version.outputs.version }}-unrealed-windows-x86
           path: out-editor/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
   web:
     name: web (wasm-perf)
@@ -384,7 +384,7 @@ jobs:
             build-wasm-perf/Source/SDLLaunch/meta.json
             build-wasm-perf/Source/SDLLaunch/scripts/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
   android:
     name: android (release APK, test key)
@@ -462,7 +462,7 @@ jobs:
           name: ${{ needs.version.outputs.game }}-${{ needs.version.outputs.version }}-android-test
           path: out/
           if-no-files-found: error
-          retention-days: 7
+          retention-days: 2
 
   # The newest build of main as a release: release assets do not expire, workflow artifacts do. The release is
   # deleted and recreated so its tag moves to the new commit and retired builds drop out.
