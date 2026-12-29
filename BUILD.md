@@ -402,18 +402,18 @@ otherwise. `archive android` copies the APK Gradle's `assembleRelease` wrote as 
 
 ## CI
 
-`.github/workflows/build.yml` runs on every push and pull request, every configure with `-DUE_SCRIPT_PATCHES=OFF`
-(no game folder in CI: the binaries run the shipped script packages and the web artifact's `scripts/` is empty). It
-checks the generated inis (`tools/dev/sync-android-ini.py --check`, `tools/dev/sync-web-ini.py --check`) and
-`release/release.json`; builds `native` and `native64` (Linux), `windows` and `windows64` (MinGW-w64, the 32-bit one
-with the editor), `wasm-perf` and the Android APK; checks the binaries' class and imports, that `meta.json` names the
-commit built and that the APK packages armeabi-v7a, arm64-v8a and x86_64 and is signed with the key the job made; and
-uploads for 7 days each platform's release archive, `unrealed-windows-x86`, the cook tool, the APK
+`.github/workflows/build.yml` runs on every push and pull request, and on demand, every configure with
+`-DUE_SCRIPT_PATCHES=OFF` (no game folder in CI: the binaries run the shipped script packages and the web artifact's
+`scripts/` is empty). It checks the generated inis (`tools/dev/sync-android-ini.py --check`, `tools/dev/sync-web-ini.py
+--check`) and `release/release.json`; builds `native` and `native64` (Linux), `windows` and `windows64` (MinGW-w64, the
+32-bit one with the editor), `wasm-perf` and the Android APK; checks the binaries' class and imports, that `meta.json`
+names the commit built and that the APK packages armeabi-v7a, arm64-v8a and x86_64 and is signed with the key the job
+made; and uploads for 7 days each platform's release archive, `unrealed-windows-x86`, the cook tool, the APK
 (`uc2-<version>-android-test.apk`, `assembleRelease` signed with that throwaway key: it cannot update an installed
-release) and the web build. Its `extras` job copies `patched-scripts` and `unrealed-bitmaps` from the newest
-versioned release (`package.py copy-release`); one whose files do not match is left out, and every archive's notes
-say so. The version is `package.py version`'s. A push to `main` also replaces the rolling `latest` release with those
-files and the packer's notes. CI makes no versioned release.
+release) and the web build. Its `extras` job copies `patched-scripts` and `unrealed-bitmaps` from the newest versioned
+release (`package.py copy-release`); one whose files do not match is left out, and every archive's notes say so. The
+version is `package.py version`'s. A push to `main` also replaces the rolling `latest` release with those files and the
+packer's notes. CI makes no versioned release.
 
 ## Scripts: `ucc-bin make`
 

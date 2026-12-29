@@ -15,6 +15,7 @@ name: build
 on:
   push:
   pull_request:
+  workflow_dispatch:
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -397,6 +398,7 @@ jobs:
         with:
           distribution: temurin
           java-version: '17'
+          cache: gradle
 
       # The command-line tools (sdkmanager) and platform-tools; the NDK and CMake come from the next step.
       - uses: android-actions/setup-android@v4
@@ -427,8 +429,12 @@ jobs:
 
       # The engine without the script patches (no game folder on the runner): the game runs the game folder's
       # packages, as BUILD.md "Android" says every Android build does.
+      # Maven Central answers 429 when the runners' shared addresses ask too often: Gradle tries eight times over two
+      # minutes (its default: three times over three seconds).
       - name: Build the APK
-        run: ./gradlew assembleRelease --console=plain
+        run: >-
+          ./gradlew assembleRelease --console=plain
+          -Dorg.gradle.internal.repository.max.tentatives=8
         working-directory: Android
 
       # Every ABI must be in there: a silent drop to one still installs and fails only on the device not tested.
