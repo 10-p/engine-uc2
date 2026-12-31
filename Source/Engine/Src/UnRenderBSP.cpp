@@ -103,7 +103,7 @@ void FDynamicBspProjectorPrimitive::GetVertices(BYTE* DestVertices)
 
 		FVector Normal = DestVertex->Normal;
 		if(!(RenderInfo->ProjectorFlags & PRF_ProjectOnBackfaces))
-			DirectionalAttenuation = Max(Normal | -WorldDirection,0.0f);
+			DirectionalAttenuation = Clamp((Normal | -WorldDirection) * RenderInfo->Facing,0.0f,1.0f);
 
 		FLOAT	DistanceAttenuation = 1.0f;
 

@@ -52,6 +52,7 @@ struct ENGINE_API FProjectorRenderInfo
 	FPlane				FrustumPlanes[6];
 	FMatrix				GradientMatrix;
 	DWORD				ProjectorFlags;
+	FLOAT				Facing;				// Scales the attenuation by a surface's angle
 	// scions sz - projected texture simple bitmap material (if one exists)
 	UBitmapMaterial*	ProjectedBitmap;
 

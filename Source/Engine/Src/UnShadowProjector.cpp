@@ -10,6 +10,33 @@ IMPLEMENT_CLASS(UShadowBitmapMaterial);
 // scion sz -
 #define NEW_SHADOW_BLEND
 
+// The light of a shadow that follows the lights ([ufront.Shadows] FollowLights, below).
+struct FShadowLight
+{
+	AProjector*	Projector;	// whose shadow it is (compared only: the textures come from a pool)
+	INT			Reach;		// its own MaxTraceDistance
+
+	FRotator	Rotation;	// away from the light
+	FVector		Rest;		// the part of the light that the shadow leaves, by colour
+
+	// The sun that aims it (compared only) and where it is; whether it does, since when that is about to change.
+	AActor*		Sun;
+	FVector		SunAim;
+	UBOOL		InSun;
+	FLOAT		Since;
+	FLOAT		SunPart;	// how far it has turned from above to the sun
+
+	FLOAT		Time;
+	UBOOL		Known;
+
+	// What the texture shows (KeepShadow).
+	FRotator	DrawnRotation;
+	FLOAT		DrawnDistance, DrawnTime;
+	UBOOL		Far;		// beyond the range it has in the original
+};
+
+static TMap<UShadowBitmapMaterial*,FShadowLight> GShadowLights;
+
 //
 //	UShadowBitmapMaterial::Destroy
 //
@@ -17,6 +44,8 @@ IMPLEMENT_CLASS(UShadowBitmapMaterial);
 void UShadowBitmapMaterial::Destroy()
 {
 	guard(UShadowBitmapMaterial::Destroy);
+
+	GShadowLights.Remove( this );
 
 	FAuxRenderTarget*&	ShadowTexture = *(FAuxRenderTarget**)&TextureInterfaces[0];
 	FAuxRenderTarget*&	TempRenderTarget = *(FAuxRenderTarget**)&TextureInterfaces[1];
@@ -61,17 +90,21 @@ class FShadowBitmapRenderInterface : public FRenderInterface
 public:
 
 	BYTE				Darkness;
+	const FVector*		Rest;	// what the shadow leaves of the light, by colour; NULL: its darkness alone
 	FRenderInterface*	RI;
 
 	// Constructor/destructor.
 
-	FShadowBitmapRenderInterface(FRenderInterface* InRI,BYTE InDarkness)
+	FShadowBitmapRenderInterface(FRenderInterface* InRI,BYTE InDarkness,const FVector* InRest)
 	{
 		RI = InRI;
 		Darkness = InDarkness;
+		Rest = InRest;
 
 		RI->PushState();
 		RI->EnableLighting(0,0);
+		// (the caster keeps its colour however far the light is)
+		RI->SetDistanceFog(0,0.0f,1.0f,FColor(0,0,0));
 		RI->SetCullMode( CM_CCW );
 	}
 
@@ -247,6 +280,15 @@ public:
 		if( RenDevHasXboxShadows() )
 		{
 			ShadowColor->Color = FColor(Darkness,Darkness,Darkness,255);
+			if( Rest )
+			{
+				// 127 leaves a surface as it is, ShadowDarkness takes the most.
+				ShadowColor->Color = FColor(
+					appRound( 127.0f + (Darkness - 127.0f) * (1.0f - Rest->X) ),
+					appRound( 127.0f + (Darkness - 127.0f) * (1.0f - Rest->Y) ),
+					appRound( 127.0f + (Darkness - 127.0f) * (1.0f - Rest->Z) ),
+					255 );
+			}
 			ShadowCastBlend->Material = ShadowColor;
 		}
 		else
@@ -254,6 +296,14 @@ public:
 		{
 		UShader*	Shader = Cast<UShader>(Material);
 		ShadowColor->Color = FColor(127,127,127,255 - Darkness);
+		if( Rest )
+		{
+			ShadowColor->Color = FColor(
+				appRound( 127.0f * (1.0f - Darkness / 255.0f * (1.0f - Rest->X)) ),
+				appRound( 127.0f * (1.0f - Darkness / 255.0f * (1.0f - Rest->Y)) ),
+				appRound( 127.0f * (1.0f - Darkness / 255.0f * (1.0f - Rest->Z)) ),
+				255 );
+		}
 		if(Shader)
 		{
 			DECLARE_STATIC_UOBJECT(
@@ -465,6 +515,289 @@ void UShadowBitmapMaterial::ClearShadowBitmap(FRenderTarget* Target,
 	unguard;
 }
 
+/*-----------------------------------------------------------------------------
+	[ufront.Shadows] of the system ini. Without the keys both switches are on, the range and the resolution are the
+	game's.
+
+	ForceProjected: every character casts a projected shadow, not only the local player (the others have a blob).
+	The split screen's detail levels still ask for blobs.
+
+	FollowLights: the shadow of a character falls as in the original, or away from the sun where a sun reaches it, from
+	infinity as with Unreal Engine 3. Its darkness and its tint follow the light there is.
+
+	CullDistance: how far away a character's shadow is seen (the original: 500 units, where it ends at once).
+	FadeExponent: the shape of the fade up to there, 1 - (distance / CullDistance) ^ FadeExponent.
+
+	Resolution: the size of the texture of a character's shadow.
+-----------------------------------------------------------------------------*/
+
+static UBOOL GShadowCfgParsed	= 0;
+static UBOOL GShadowForce		= 1;	// ForceProjected
+static UBOOL GShadowFollow		= 1;	// FollowLights
+#define SHADOW_CULL_DISTANCE 500.0f	// ShadowProjector.uc default
+static FLOAT GShadowCullDist	= SHADOW_CULL_DISTANCE;	// CullDistance
+static FLOAT GShadowFadeExp		= 6.0f;	// FadeExponent
+static INT	 GShadowResolution	= 256;	// Resolution (ShadowBitmapMaterial.uc default)
+
+static void ParseShadowCfg()
+{
+	GShadowCfgParsed = 1;
+	GConfig->GetBool( TEXT("ufront.Shadows"), TEXT("ForceProjected"), GShadowForce );
+	GConfig->GetBool( TEXT("ufront.Shadows"), TEXT("FollowLights"), GShadowFollow );
+	GConfig->GetFloat( TEXT("ufront.Shadows"), TEXT("CullDistance"), GShadowCullDist );
+	GConfig->GetFloat( TEXT("ufront.Shadows"), TEXT("FadeExponent"), GShadowFadeExp );
+	GConfig->GetInt( TEXT("ufront.Shadows"), TEXT("Resolution"), GShadowResolution );
+	GShadowCullDist = Clamp( GShadowCullDist, 1.0f, 65536.0f );
+	GShadowFadeExp = Clamp( GShadowFadeExp, 0.1f, 16.0f );
+	GShadowResolution = 1 << appCeilLogTwo( Clamp(GShadowResolution,32,1024) );
+	debugf( NAME_Init, TEXT("[ufront.Shadows] forceProjected=%i followLights=%i cullDistance=%f fadeExponent=%f resolution=%i"),
+		GShadowForce, GShadowFollow, GShadowCullDist, GShadowFadeExp, GShadowResolution );
+}
+
+// The farthest a shadow's light is put, which stands for infinity.
+#define SHADOW_LIGHT_FAR 32768.0f
+
+#define SHADOW_SUN_SHARE	0.2f	// the part of a caster's light that a sun must give to aim the shadow
+#define SHADOW_BASE_LIGHT	0.1f	// light from all sides that every place has, besides its zone's
+#define SHADOW_PALEST		0.9f	// how much of its light a shadow takes away: where that light hardly counts,
+#define SHADOW_DARKEST		1.0f	// and where there is no other
+#define SHADOW_TURN_WAIT	0.25f	// seconds a sun must be there, or be gone, before the shadow turns,
+#define SHADOW_TURN_TIME	0.5f	// and those that it turns for
+#define SHADOW_FAR_TIME		0.04f	// seconds between two drawings of the shadow of a caster beyond the range of the original
+
+// How far a shadow has turned from above to its sun, eased at both ends.
+static FLOAT GetSunTurn( const FShadowLight& Light )
+{
+	return Light.SunPart * Light.SunPart * (3.0f - 2.0f * Light.SunPart);
+}
+
+//
+// The light of a caster's shadow. The shadow falls from above, whatever lamps there are, unless a sun reaches the caster
+// and gives a good part of its light: then it falls away from the sun, the strongest one. It turns between the two in a
+// moment, once the change has lasted.
+//
+// It is as dark as its light stands out on the floor: darker with a stronger light, darker with darker surroundings, and
+// it takes the colour of its light away. From above that light is what all of them give, the more the higher they are.
+//
+static void FindShadowLight( AActor* Actor, FVector Top, FShadowLight& Out )
+{
+	guard(FindShadowLight);
+	extern INT GetCachedActorLights( AActor* Actor, DOUBLE CurrentTime, FDynamicLight** Lights, FLOAT* Shares, INT MaxLights );
+	enum { MAX_LIGHTS = 16 };
+
+	FDynamicLight*	Lights[MAX_LIGHTS];
+	FLOAT			Shares[MAX_LIGHTS];
+	FVector			Directions[MAX_LIGHTS], Colors[MAX_LIGHTS];
+	AActor*			Suns[MAX_LIGHTS];
+	UClient*		Client	= Actor->XLevel->Engine->Client;
+	const DOUBLE	Time	= Client && Client->Viewports.Num() ? Client->Viewports(0)->CurrentTime : 0.0;
+	const FVector	Center	= Actor->Location;
+	const FVector	Luminance( 0.3f, 0.59f, 0.11f );
+	INT				Num		= 0;
+
+	FVector			Around	= Actor->Region.Zone ? Actor->Region.Zone->AmbientVector : FVector(0,0,0);
+
+	const INT NumLights = GetCachedActorLights( Actor, Time, Lights, Shares, MAX_LIGHTS );
+	for( INT i=0; i<NumLights; i++ )
+	{
+		// The lights of the level, at a steady brightness: a shot or a flicker does not throw the shadow about.
+		FDynamicLight*	Light		= Lights[i];
+		AActor*			LightActor	= Light->Actor;
+		if( Light->Dynamic || LightActor->LightType == LT_None )
+			continue;
+		if( LightActor->LightEffect == LE_Ambient )
+		{
+			// (drawn at half its colour, from all sides)
+			Around += FVector(FGetHSV( LightActor->LightHue, LightActor->LightSaturation, 255 )) * (0.5f * Shares[i] * LightActor->Level->Brightness * LightActor->LightBrightness / 255.0f);
+			continue;
+		}
+		const UBOOL		Sun			= LightActor->LightEffect == LE_Sunlight;
+		const FVector	ToLight		= Sun ? -Light->Direction : Light->Position - Center;
+		const FLOAT		Distance	= ToLight.Size();
+		if( (!Sun && Distance < 1.0f) || ToLight.Z <= 0.0f )
+			continue;
+		// (twice, as the light is drawn: SampleIntensity gives it for a lightmap)
+		const FLOAT		Intensity	= 2.0f * Light->SampleIntensity( Center, ToLight / Distance ) * Shares[i] * LightActor->Level->Brightness * LightActor->LightBrightness / 255.0f;
+		if( Intensity <= 0.0f )
+			continue;
+		Directions[Num] = ToLight / Distance;
+		Colors[Num] = FVector(FGetHSV( LightActor->LightHue, LightActor->LightSaturation, 255 )) * (Intensity * Directions[Num].Z);
+		Suns[Num++] = Sun ? LightActor : NULL;
+	}
+
+	// What the floor gets, what of it comes from above, and the strongest sun. (the one that aims the shadow is preferred)
+	FVector	Total = Around + FVector(SHADOW_BASE_LIGHT,SHADOW_BASE_LIGHT,SHADOW_BASE_LIGHT), Above(0,0,0);
+	INT		Sun = INDEX_NONE;
+	FLOAT	SunPower = 0.0f;
+	for( INT i=0; i<Num; i++ )
+	{
+		Total += Colors[i];
+		Above += Colors[i] * Directions[i].Z;
+		const FLOAT Power = Suns[i] ? (Colors[i] | Luminance) * (Suns[i] == Out.Sun ? 1.5f : 1.0f) : 0.0f;
+		if( Power > SunPower )
+		{
+			SunPower = Power;
+			Sun = i;
+		}
+	}
+
+	// A new caster, or one that was out of sight, has its light at once.
+	const FLOAT Now		= Actor->Level->TimeSeconds;
+	const FLOAT Passed	= Now - Out.Time;
+	const UBOOL Fresh	= !Out.Known || Passed < 0.0f || Passed > 0.5f;
+	if( Fresh )
+	{
+		Out.InSun	= 0;
+		Out.SunPart	= 0.0f;
+	}
+
+	// Whether the sun is there: it gives a part of the light, two thirds of that keep it. Another sun takes over from above.
+	const UBOOL Wanted = Sun != INDEX_NONE && (Out.SunPart <= 0.0f || Suns[Sun] == Out.Sun)
+		&& (Colors[Sun] | Luminance) > (Total | Luminance) * SHADOW_SUN_SHARE * (Out.InSun ? 0.667f : 1.0f);
+	if( !Wanted == !Out.InSun )
+		Out.Since = Now;
+	else if( Fresh || Now >= Out.Since + SHADOW_TURN_WAIT )
+	{
+		Out.InSun = Wanted;
+		Out.Since = Now;
+		if( Wanted )
+			Out.Sun = Suns[Sun];
+	}
+	Out.SunPart = Fresh ? (Out.InSun ? 1.0f : 0.0f) : Clamp( Out.SunPart + (Out.InSun ? Passed : -Passed) / SHADOW_TURN_TIME, 0.0f, 1.0f );
+	Out.Time	= Now;
+	Out.Known	= 1;
+
+	FVector Blocked = Above, Aim = Top;
+	if( Out.SunPart > 0.0f )
+	{
+		const UBOOL	Seen = Sun != INDEX_NONE && Suns[Sun] == Out.Sun;
+		const FLOAT	Part = GetSunTurn( Out );
+		if( Seen )
+			Out.SunAim = Directions[Sun];
+		Blocked += ((Seen ? Colors[Sun] : FVector(0,0,0)) - Above) * Part;
+		const FLOAT	Turn = appAcos( Clamp(Aim | Out.SunAim,-1.0f,1.0f) );
+		Aim = Turn > 0.01f ? (Aim * appSin((1.0f - Part) * Turn) + Out.SunAim * appSin(Part * Turn)).SafeNormal() : Out.SunAim;
+	}
+
+	const FLOAT		Ease = Fresh ? 1.0f : 1.0f - appExp( -2.0f * Passed / SHADOW_TURN_TIME );
+	const FVector	Rest(
+		1.0f - SHADOW_PALEST - (SHADOW_DARKEST - SHADOW_PALEST) * Clamp(Blocked.X / Max(Total.X,0.0001f),0.0f,1.0f),
+		1.0f - SHADOW_PALEST - (SHADOW_DARKEST - SHADOW_PALEST) * Clamp(Blocked.Y / Max(Total.Y,0.0001f),0.0f,1.0f),
+		1.0f - SHADOW_PALEST - (SHADOW_DARKEST - SHADOW_PALEST) * Clamp(Blocked.Z / Max(Total.Z,0.0001f),0.0f,1.0f) );
+	Out.Rest += (Rest - Out.Rest) * Ease;
+
+	// (to the steps of the sine table, so that the shadow is drawn and projected along the same line)
+	Out.Rotation = (-Aim).Rotation();
+	Out.Rotation.Pitch &= ~3;
+	Out.Rotation.Yaw &= ~3;
+	Out.Rotation.Roll = 0;
+	unguard;
+}
+
+// How much more a surface takes of the shadow than its angle to the light gives (FProjectorRenderInfo::Facing): level ground
+// takes all of a shadow that follows the lights, however low the sun is.
+FLOAT ufrontShadowFacing( AProjector* Projector )
+{
+	UShadowBitmapMaterial* Texture = Cast<UShadowBitmapMaterial>(Projector->ProjTexture);
+	FShadowLight* Light = Texture ? GShadowLights.Find(Texture) : NULL;
+	return Light && Light->Projector == Projector ? 1.0f / Max(-Light->Rotation.Vector().Z,0.2f) : 1.0f;
+}
+
+//
+// Called by AProjector::CalcMatrix, each time a projector attaches. A shadow that follows the lights keeps its size
+// where the caster is; the light's distance decides the angle.
+//
+void ufrontAimShadow( AProjector* Projector, FLOAT& Angle )
+{
+	guard(ufrontAimShadow);
+	AShadowProjector* Shadow = Cast<AShadowProjector>(Projector);
+	if( !Shadow || !Shadow->ShadowTexture )
+		return;
+	if( !GShadowCfgParsed )
+		ParseShadowCfg();
+
+	// The own shadow of a character, not one a map aims itself (the creatures of its background).
+	UShadowBitmapMaterial*	Texture	= Shadow->ShadowTexture;
+	APawn*					Pawn	= Cast<APawn>(Shadow->ShadowActor);
+	UBOOL					Own		= Pawn && Pawn->PlayerShadow == Shadow && !Texture->Invalid,
+							Blobs	= 0;
+	UClient*				Client	= Shadow->XLevel->Engine->Client;
+	if( Own && Texture->UScaledSize != GShadowResolution )
+	{
+		// (before the texture is first drawn; the projection keeps its size)
+		Shadow->DrawScale *= (FLOAT)Texture->UScaledSize / GShadowResolution;
+		Texture->UScaledSize = Texture->VScaledSize = Texture->USize = Texture->VSize = Texture->UClamp = Texture->VClamp = GShadowResolution;
+	}
+	for( INT i=0; Client && i<Client->Viewports.Num(); i++ )
+		Blobs |= Client->Viewports(i)->bForceBlobShadows;
+	if( !Own || Blobs )
+	{
+		GShadowLights.Remove( Texture );
+		return;
+	}
+
+	// The range that the script gives every shadow; UpdateShadow hands it on to the texture.
+	if( Shadow->CullDistance == SHADOW_CULL_DISTANCE )
+		Shadow->CullDistance = Texture->CullDistance = GShadowCullDist;
+
+	if( GShadowForce && Shadow->bBlobShadow )
+	{
+		// (as UCPawn.SetupPlayerShadow aims the local player's)
+		Shadow->bBlobShadow = Texture->bBlobShadow = 0;
+		Shadow->LightDirection = Texture->LightDirection = FVector(0.2f,0,1).SafeNormal();
+		Shadow->Rotation = (-Shadow->LightDirection).Rotation();
+	}
+	if( !GShadowFollow || Shadow->bBlobShadow )
+	{
+		GShadowLights.Remove( Texture );
+		return;
+	}
+
+	FShadowLight Light;
+	const FShadowLight* Before = GShadowLights.Find(Texture);
+	if( Before && Before->Projector == Shadow )
+		Light = *Before;
+	else
+	{
+		appMemzero( &Light, sizeof(Light) );
+		Light.Projector	= Shadow;
+		Light.Reach		= Shadow->MaxTraceDistance;
+	}
+	const FVector Top = Shadow->LightDirection.SafeNormal();
+	FindShadowLight( Pawn, Top, Light );
+	GShadowLights.Set( Texture, Light );
+
+	// It reaches as far down as from its own light, and so fades alike, however low the sun is.
+	Shadow->MaxTraceDistance = appRound( Light.Reach * Top.Z / Max(-Light.Rotation.Vector().Z,0.33f) );
+
+	// The shadow's own light is near, so that the shadow is a little larger than its caster. A sun is infinitely far.
+	const FLOAT Near		= 1.0f / Max( Shadow->LightDistance, 1.0f );
+	const FLOAT Distance	= 1.0f / Max( Near * (1.0f - GetSunTurn(Light)), 1.0f / SHADOW_LIGHT_FAR );
+
+	Angle = 2.0f * appAtan( 0.5f * Shadow->DrawScale * Texture->USize / Distance ) * 180.0f / PI;
+	Shadow->Rotation			= Light.Rotation;
+	Texture->LightDirection		= -Light.Rotation.Vector();
+	Texture->LightDistance		= Distance;
+	Texture->LightFOV			= Angle;
+	unguard;
+}
+
+// Whether a shadow's texture still serves, which spares drawing its caster once more: beyond the range of the original it
+// is drawn 25 times a second. The shadow itself always moves with its caster.
+static UBOOL KeepShadow( UShadowBitmapMaterial* Texture )
+{
+	FShadowLight* Light = GShadowLights.Find( Texture );
+	if( !Light )
+		return 0;
+	const FLOAT Now = Texture->ShadowActor->Level->TimeSeconds;
+	if( Light->Far && Now >= Light->DrawnTime && Now < Light->DrawnTime + SHADOW_FAR_TIME && Light->DrawnDistance == Texture->LightDistance && Light->DrawnRotation == Light->Rotation )
+		return 1;
+	Light->DrawnTime		= Now;
+	Light->DrawnDistance	= Texture->LightDistance;
+	Light->DrawnRotation	= Light->Rotation;
+	return 0;
+}
+
 //
 //	UShadowBitmapMaterial::Get
 //
@@ -495,6 +828,9 @@ UBitmapMaterial* UShadowBitmapMaterial::Get(FTime Time,UViewport* Viewport)
 
 	if( bBlobShadow || Invalid || Viewport->bForceBlobShadows )
 		return BlobShadow;
+
+	if(Dirty && ShadowActor && KeepShadow(this))
+		Dirty = 0;
 
 	if(Dirty && ShadowActor) 
 	{
@@ -534,25 +870,19 @@ UBitmapMaterial* UShadowBitmapMaterial::Get(FTime Time,UViewport* Viewport)
 				FrustumOrigin = ShadowLocation + LightDirection * LightDistance;
 
 		// distance fade shadows
-		float ShadowAtten = 1.0f;
-#if 0
+		FShadowLight*	Followed	= GShadowLights.Find( this );
+		float			ShadowAtten	= 1.0f;
 		if( CameraActor && CullDistance > 0.0f )
 		{
-			float effectiveDist = (ShadowLocation - CameraLocation).Size() * FovBias;
-			float distRatio = effectiveDist / CullDistance;
-			//ShadowAtten = 1.0f-Clamp( appPow(distRatio,2.0), 0.0, 1.0);
-
-			// if outside of cull distance just return a blob shadow
-			if( distRatio >= 1.0f )
-				return BlobShadow;
-
-			// don't attenuate shadows.
-			ShadowAtten=1.0f;
+			const float effectiveDist = (ShadowLocation - CameraLocation).Size() * FovBias;
+			ShadowAtten = 1.0f - Clamp<FLOAT>( appPow(effectiveDist / CullDistance, GShadowFadeExp), 0.0f, 1.0f );
+			if( Followed )
+				Followed->Far = effectiveDist > SHADOW_CULL_DISTANCE;
 		}
-#endif
+		const FVector Rest = FVector(1,1,1) - (FVector(1,1,1) - (Followed ? Followed->Rest : FVector(0,0,0))) * ShadowAtten;
 
 		Viewport->Actor->Location = FrustumOrigin;
-		Viewport->Actor->Rotation = (-LightDirection).Rotation();
+		Viewport->Actor->Rotation = Followed ? Followed->Rotation : (-LightDirection).Rotation();
 		Viewport->SizeX = USize-4;	// scion sz - shrink viewport by 2 pixels 
 		Viewport->SizeY = VSize-4;	// scion sz - shrink viewport by 2 pixels
 		Viewport->ScaleX = Viewport->ScaleY = 1.0f;
@@ -582,7 +912,7 @@ UBitmapMaterial* UShadowBitmapMaterial::Get(FTime Time,UViewport* Viewport)
 			Viewport->Actor->RendMap		= REN_PlainTex;
 			ShadowActor->bAcceptsProjectors	= 0;
 
-			FShadowBitmapRenderInterface	ShadowRI(RI,ShadowDarkness * ShadowAtten);
+			FShadowBitmapRenderInterface	ShadowRI(RI,ShadowDarkness,Followed || ShadowAtten < 1.0f ? &Rest : NULL);
 			FShadowSceneNode				SceneNode(Viewport,TempRenderTarget,ShadowActor,Viewport->Actor,Viewport->Actor->Location,Viewport->Actor->Rotation,LightFOV);
 
 			//scion jg -- Use the special clear function

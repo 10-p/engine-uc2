@@ -44,6 +44,7 @@ struct FActorLightCache
 		DOUBLE			TraceTime;			// last time a visibility trace was done
 		UBOOL			Visible;			// is currently visible
 		FLOAT			Alpha;				// to fade light
+		INT				Index;				// the light's object index, to know a light that is gone
 
 		FActorLightInfluence(){}
 
@@ -53,6 +54,7 @@ struct FActorLightCache
 			TraceTime = 0;
 			Visible = 0;
 			Alpha=0.f;
+			Index = InLightActor->GetIndex();
 		}
 	};
 
@@ -501,6 +503,31 @@ TList<FDynamicLight*>* GetRelevantLights(FSceneNode* SceneNode,FDynamicActor* Dy
 }
 
 
+
+//
+// The lights an actor was last drawn with, for its shadow (UnShadowProjector.cpp), each with its visible share.
+//
+INT GetCachedActorLights( AActor* Actor, DOUBLE CurrentTime, FDynamicLight** Lights, FLOAT* Shares, INT MaxLights )
+{
+	guard(GetCachedActorLights);
+	FCacheItem*			CacheItem	= NULL;
+	FActorLightCache*	LightCache	= (FActorLightCache*)GCache.Get( MakeCacheID(CID_ActorLightCache,Actor), CacheItem );
+	INT					NumLights	= 0;
+
+	if( !LightCache )
+		return 0;
+	for( INT LightIndex=0; LightIndex<LightCache->NumLights && NumLights<MaxLights; LightIndex++ )
+	{
+		const FActorLightCache::FActorLightInfluence& Light = LightCache->Lights[LightIndex];
+		if( Light.Alpha <= 0.f || !Light.LightActor || Light.LightActor != UObject::GetIndexedObject(Light.Index) || Light.LightActor->bDeleteMe || !Light.LightActor->GetLightRenderData() )
+			continue;
+		Lights[NumLights] = Light.LightActor->GetLightRenderData();
+		Shares[NumLights++] = Light.Alpha;
+	}
+	CacheItem->Unlock();
+	return NumLights;
+	unguard;
+}
 
 /* scion ======================================================================
 * ::ShowLightDebugInfo
